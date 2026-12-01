@@ -147,6 +147,8 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
     });
 
     if (error) {
+      let activeError = error.message;
+
       // Auto-fallback for unverified domains to Resend's official testing domain
       if (
         error.message?.includes("is not verified") &&
@@ -172,13 +174,15 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
             provider: "resend",
           };
         }
+
+        activeError = retry.error.message || activeError;
       }
 
-      console.error(`❌ Resend API Error [${options.subject}]:`, error.message);
+      console.error(`❌ Resend API Error [${options.subject}]:`, activeError);
       return {
         success: false,
         provider: "resend",
-        error: error.message,
+        error: activeError,
       };
     }
 

@@ -12,6 +12,7 @@ export interface IOtpDocument extends Document {
   maxAttempts: number;
   expiresAt: Date;
   usedAt?: Date;
+  delivered?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -62,6 +63,10 @@ const OtpSchema = new Schema<IOtpDocument>(
     usedAt: {
       type: Date,
       default: null,
+    },
+    delivered: {
+      type: Boolean,
+      default: true,
     },
   },
   {

@@ -12,14 +12,17 @@ import {
 const OTP_EXPIRY_MINUTES = 10;
 const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_VERIFICATION_ATTEMPTS = 5;
+const RATE_LIMIT_WINDOW_MINUTES = 15;
+const MAX_OTP_REQUESTS_PER_WINDOW = 6;
 
 export interface IssueOtpResult {
   success: boolean;
+  emailSent: boolean;
   message: string;
   cooldownRemaining?: number;
+  rateLimited?: boolean;
   expiresAt?: Date;
   deliveryProvider?: string;
-  devOtpCode?: string;
   deliveryError?: string;
 }
 
@@ -61,11 +64,30 @@ export class OtpService {
     const normalizedEmail = params.email.toLowerCase().trim();
     await connectToDatabase();
 
-    // 1. Enforce 60-second resend cooldown on active unexpired OTP
+    // 1. Enforce 15-minute window rate limit to prevent abuse
+    const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MINUTES * 60 * 1000);
+    const recentRequestsCount = await Otp.countDocuments({
+      email: normalizedEmail,
+      purpose: params.purpose,
+      createdAt: { $gte: windowStart },
+    });
+
+    if (recentRequestsCount >= MAX_OTP_REQUESTS_PER_WINDOW) {
+      return {
+        success: false,
+        emailSent: false,
+        rateLimited: true,
+        message: "Too many verification code requests. Please wait a few minutes before trying again.",
+        cooldownRemaining: RESEND_COOLDOWN_SECONDS,
+      };
+    }
+
+    // 2. Enforce 60-second resend cooldown on active unexpired, successfully delivered OTP
     const latestActive = await Otp.findOne({
       email: normalizedEmail,
       purpose: params.purpose,
       usedAt: null,
+      delivered: { $ne: false },
       expiresAt: { $gt: new Date() },
     }).sort({ createdAt: -1 });
 
@@ -76,13 +98,14 @@ export class OtpService {
         const remainingSec = Math.ceil((cooldownMs - elapsedMs) / 1000);
         return {
           success: false,
+          emailSent: false,
           message: `Please wait ${remainingSec} seconds before requesting a new code.`,
           cooldownRemaining: remainingSec,
         };
       }
     }
 
-    // 2. Invalidate all previous unused codes for this email and purpose
+    // 3. Invalidate all previous unused codes for this email and purpose
     await Otp.updateMany(
       {
         email: normalizedEmail,
@@ -94,14 +117,14 @@ export class OtpService {
       }
     );
 
-    // 3. Generate cryptographically secure OTP & salt
+    // 4. Generate cryptographically secure OTP & salt
     const code = this.generateSecureCode();
     const salt = crypto.randomBytes(16).toString("hex");
     const codeHash = this.hashCode(code, salt);
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-    // 4. Save new OTP record (never stores plain code)
-    await Otp.create({
+    // 5. Save new OTP record (never stores plain code)
+    const otpRecord = await Otp.create({
       userId: params.userId,
       email: normalizedEmail,
       codeHash,
@@ -110,9 +133,10 @@ export class OtpService {
       attempts: 0,
       maxAttempts: MAX_VERIFICATION_ATTEMPTS,
       expiresAt,
+      delivered: true,
     });
 
-    // 5. Render appropriate transactional email
+    // 6. Render appropriate transactional email
     const recipientName = params.name || "Student";
     let emailData: { html: string; text: string; subject: string };
 
@@ -141,7 +165,7 @@ export class OtpService {
       });
     }
 
-    // 6. Send email via Resend / simulated test delivery
+    // 7. Send email via Resend / simulated test delivery
     const delivery = await sendEmail({
       to: normalizedEmail,
       subject: emailData.subject,
@@ -150,32 +174,29 @@ export class OtpService {
     });
 
     if (!delivery.success) {
-      console.warn("⚠️ OTP email delivery notice:", delivery.error);
-    }
+      console.warn(`⚠️ OTP email delivery failed for ${this.maskEmail(normalizedEmail)}:`, delivery.error);
+      // Mark undelivered OTP as inactive so user can retry immediately without 60s lock
+      otpRecord.delivered = false;
+      otpRecord.usedAt = new Date();
+      await otpRecord.save();
 
-    // In development environments, log the OTP code to the console for frictionless testing
-    if (process.env.NODE_ENV !== "production") {
-      console.log("\n==================================================================");
-      console.log(`🔑 [NOTARI OTP CODE]: ${code}`);
-      console.log(`📧 Target Recipient:  ${normalizedEmail}`);
-      console.log(`🎯 Purpose:           ${params.purpose}`);
-      if (!delivery.success) {
-        console.log(`⚠️ Email notice:      ${delivery.error}`);
-        console.log(`💡 Note: Resend test domain only delivers to account owner (${delivery.error?.includes("ajekiigbenathanael") ? "ajekiigbenathanael@gmail.com" : "your Resend email"}).`);
-      }
-      console.log("==================================================================\n");
+      return {
+        success: false,
+        emailSent: false,
+        message: "We could not deliver the verification email right now. Please try again.",
+        cooldownRemaining: 0,
+        deliveryProvider: delivery.provider,
+        deliveryError: delivery.error,
+      };
     }
 
     return {
       success: true,
-      message: delivery.success
-        ? `Verification code sent to ${this.maskEmail(normalizedEmail)}.`
-        : `Email delivery notice: ${delivery.error}`,
+      emailSent: true,
+      message: `Verification code sent to ${this.maskEmail(normalizedEmail)}.`,
       cooldownRemaining: RESEND_COOLDOWN_SECONDS,
       expiresAt,
       deliveryProvider: delivery.provider,
-      deliveryError: !delivery.success ? delivery.error : undefined,
-      devOtpCode: process.env.NODE_ENV !== "production" ? code : undefined,
     };
   }
 

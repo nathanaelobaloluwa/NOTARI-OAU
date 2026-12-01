@@ -44,7 +44,7 @@ export function renderRegistrationOtpEmail({
   otpCode,
   expiresMinutes = 10,
 }: OtpEmailParams): { html: string; text: string; subject: string } {
-  const subject = `${otpCode} is your NOTARI 2.0 registration verification code`;
+  const subject = "Verify your NOTARI 2.0 email address";
 
   const contentHtml = `
     <p style="margin: 0 0 16px 0; font-size: 15px; color: #1E293B;">
@@ -103,7 +103,7 @@ export function renderLoginOtpEmail({
   ipAddress,
   userAgent,
 }: OtpEmailParams): { html: string; text: string; subject: string } {
-  const subject = `${otpCode} is your NOTARI 2.0 sign-in verification code`;
+  const subject = "Your NOTARI 2.0 sign-in verification code";
 
   const detailsHtml =
     ipAddress || userAgent
@@ -166,7 +166,7 @@ export function renderPasswordResetOtpEmail({
   otpCode,
   expiresMinutes = 10,
 }: OtpEmailParams): { html: string; text: string; subject: string } {
-  const subject = `${otpCode} is your NOTARI 2.0 Password Reset code`;
+  const subject = "Your NOTARI 2.0 Password Reset verification code";
 
   const contentHtml = `
     <p style="margin: 0 0 16px 0; font-size: 15px; color: #1E293B;">

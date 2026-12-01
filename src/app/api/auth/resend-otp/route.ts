@@ -57,23 +57,26 @@ export async function POST(req: NextRequest) {
     });
 
     if (!result.success) {
+      const status = result.deliveryError ? 502 : 429;
       return NextResponse.json(
         {
           success: false,
+          emailSent: false,
           message: result.message,
-          cooldownRemaining: result.cooldownRemaining,
+          deliveryError: result.deliveryError,
+          cooldownRemaining: result.cooldownRemaining ?? 0,
         },
-        { status: 429 } // Too Many Requests / Cooldown Active
+        { status }
       );
     }
 
     return NextResponse.json(
       {
         success: true,
+        emailSent: true,
         message: result.message,
         cooldownRemaining: result.cooldownRemaining,
         expiresAt: result.expiresAt,
-        devOtpCode: result.devOtpCode,
       },
       { status: 200 }
     );

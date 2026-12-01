@@ -220,7 +220,7 @@ export function renderEmailLayout(options: BaseLayoutOptions): string {
               </p>
               <p style="margin: 0 0 10px 0; font-size: 11px; color: #64748B; line-height: 1.4;">
                 Obafemi Awolowo University, Ile-Ife, Osun State, Nigeria<br>
-                For support, contact <a href="mailto:support@notari.oau.edu.ng" style="color: #4F46E5; text-decoration: underline;">support@notari.oau.edu.ng</a>
+                For support, contact <a href="mailto:notarioausupport@gmail.com" style="color: #4F46E5; text-decoration: underline;">notarioausupport@gmail.com</a>
               </p>
               <p style="margin: 0; font-size: 10px; color: #94A3B8; line-height: 1.4;">
                 ${options.footerNote || "This is an automated transactional message regarding your NOTARI 2.0 account or tickets. Please do not reply directly to this email."}
@@ -285,7 +285,7 @@ export function renderPlainText(options: PlainTextOptions): string {
     "",
     subDivider,
     "Obafemi Awolowo University, Ile-Ife, Osun State, Nigeria",
-    "Support: support@notari.oau.edu.ng",
+    "Support: notarioausupport@gmail.com",
     options.footerNote || "This is an automated transactional notification from NOTARI 2.0.",
     divider
   );

@@ -9,7 +9,7 @@ import { Check } from "lucide-react";
 export default function AdminSettingsPage() {
   const [platformName, setPlatformName] = useState("NOTARI");
   const [university, setUniversity] = useState("Obafemi Awolowo University");
-  const [supportEmail, setSupportEmail] = useState("support@notari.oau.edu.ng");
+  const [supportEmail, setSupportEmail] = useState("notarioausupport@gmail.com");
   const [contactPhone, setContactPhone] = useState("+234 801 234 5678");
   const [saved, setSaved] = useState(false);
 

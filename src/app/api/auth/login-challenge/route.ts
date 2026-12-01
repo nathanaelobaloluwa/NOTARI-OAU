@@ -4,7 +4,10 @@ import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
 import { OtpService } from "@/lib/auth/otp-service";
 import { createChallengeToken } from "@/lib/auth/challenge-token";
-import { isAccountEmailVerifiedOrLegacy } from "@/lib/auth/legacy-verification";
+import {
+  isAccountEmailVerifiedOrLegacy,
+  isPreVerificationLegacyAccount,
+} from "@/lib/auth/legacy-verification";
 
 export const dynamic = "force-dynamic";
 
@@ -63,36 +66,49 @@ export async function POST(req: NextRequest) {
     const ipAddress = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
     const userAgent = req.headers.get("user-agent") || "unknown";
 
-    // Guard against unverified accounts (while preserving backward compatibility for legacy accounts)
-    if (!user.isVerified) {
-      if (isAccountEmailVerifiedOrLegacy(user)) {
-        // Legacy pre-verification account: grandfather safely without altering roles or user data
+    // 1. Legacy accounts (created before email verification cutoff):
+    // Complete authentication directly without displaying the new OTP verification challenge.
+    if (isPreVerificationLegacyAccount(user)) {
+      if (!user.isVerified) {
         user.isVerified = true;
         await user.save();
-      } else {
-        // Newly registered unverified account: enforce initial email verification
-        const regOtpResult = await OtpService.createAndSendOtp({
-          userId: user._id,
-          email: normalizedEmail,
-          name: user.name,
-          purpose: "registration",
-          ipAddress,
-          userAgent,
-        });
-
-        return NextResponse.json(
-          {
-            success: false,
-            requireVerification: true,
-            email: normalizedEmail,
-            deliveryError: regOtpResult.deliveryError,
-            message: regOtpResult.deliveryError
-              ? "Your email address is not yet verified, and we encountered an issue sending the verification code."
-              : "Your email address is not yet verified. A 6-digit verification code has been sent to your inbox.",
-          },
-          { status: 403 }
-        );
       }
+
+      const directLoginToken = createChallengeToken(user._id.toString(), normalizedEmail);
+
+      return NextResponse.json({
+        success: true,
+        directLogin: true,
+        directLoginToken,
+        email: normalizedEmail,
+        role: user.role,
+        message: "Credentials verified. Signing you in...",
+      });
+    }
+
+    // 2. Newly registered accounts: enforce initial registration email verification
+    if (!isAccountEmailVerifiedOrLegacy(user)) {
+      const regOtpResult = await OtpService.createAndSendOtp({
+        userId: user._id,
+        email: normalizedEmail,
+        name: user.name,
+        purpose: "registration",
+        ipAddress,
+        userAgent,
+      });
+
+      return NextResponse.json(
+        {
+          success: false,
+          requireVerification: true,
+          email: normalizedEmail,
+          deliveryError: regOtpResult.deliveryError,
+          message: regOtpResult.deliveryError
+            ? "Your email address is not yet verified, and we encountered an issue sending the verification code."
+            : "Your email address is not yet verified. A 6-digit verification code has been sent to your inbox.",
+        },
+        { status: 403 }
+      );
     }
 
     // Issue 6-digit login OTP

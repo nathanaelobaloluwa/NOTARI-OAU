@@ -136,6 +136,8 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
   }
 
   // 4. Dispatch using official Resend SDK
+  const replyToAddress = options.replyTo || "notarioausupport@gmail.com";
+
   try {
     const { data, error } = await client.emails.send({
       from: fromEmail,
@@ -143,7 +145,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
       subject: options.subject,
       html: options.html,
       text: options.text,
-      replyTo: options.replyTo,
+      replyTo: replyToAddress,
     });
 
     if (error) {
@@ -163,7 +165,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
           subject: options.subject,
           html: options.html,
           text: options.text,
-          replyTo: options.replyTo,
+          replyTo: replyToAddress,
         });
 
         if (!retry.error) {

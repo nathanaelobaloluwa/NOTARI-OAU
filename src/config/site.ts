@@ -4,7 +4,7 @@ export const siteConfig = {
   description: "The official university event discovery, ticketing, and management platform for Obafemi Awolowo University (OAU), Ile-Ife.",
   institution: "Obafemi Awolowo University",
   campus: "Ile-Ife, Osun State, Nigeria",
-  contactEmail: "support@notari.oau.edu.ng",
+  contactEmail: "notarioausupport@gmail.com",
   url: process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000",
   links: {
     twitter: "https://twitter.com/notari_oau",

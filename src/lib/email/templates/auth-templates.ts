@@ -66,7 +66,7 @@ export function renderRegistrationOtpEmail({
     </div>
 
     <p style="margin: 20px 0 0 0; font-size: 12px; color: #94A3B8;">
-      If you did not request this registration, please disregard this email or contact support@notari.oau.edu.ng.
+      If you did not request this registration, please disregard this email or contact notarioausupport@gmail.com.
     </p>
   `;
 

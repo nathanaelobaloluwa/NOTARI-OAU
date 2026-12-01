@@ -12,6 +12,25 @@ export const EMAIL_VERIFICATION_CUTOFF = new Date(
 );
 
 /**
+ * Returns true strictly if the account existed prior to the email verification
+ * cutoff date (legacy account), regardless of its stored `isVerified` flag.
+ */
+export function isPreVerificationLegacyAccount(user: {
+  createdAt?: Date | string | null;
+}): boolean {
+  if (!user.createdAt) {
+    return false;
+  }
+
+  const createdTime = new Date(user.createdAt).getTime();
+  if (Number.isNaN(createdTime)) {
+    return false;
+  }
+
+  return createdTime < EMAIL_VERIFICATION_CUTOFF.getTime();
+}
+
+/**
  * Determines whether an account is verified or eligible as a legacy pre-cutoff account.
  * Never grants verification to accounts created on or after the cutoff date.
  */
@@ -23,14 +42,5 @@ export function isAccountEmailVerifiedOrLegacy(user: {
     return true;
   }
 
-  if (!user.createdAt) {
-    return false;
-  }
-
-  const createdTime = new Date(user.createdAt).getTime();
-  if (Number.isNaN(createdTime)) {
-    return false;
-  }
-
-  return createdTime < EMAIL_VERIFICATION_CUTOFF.getTime();
+  return isPreVerificationLegacyAccount(user);
 }

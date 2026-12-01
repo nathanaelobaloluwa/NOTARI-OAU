@@ -15,6 +15,7 @@ import { OtpService } from "../lib/auth/otp-service";
 import {
   EMAIL_VERIFICATION_CUTOFF,
   isAccountEmailVerifiedOrLegacy,
+  isPreVerificationLegacyAccount,
 } from "../lib/auth/legacy-verification";
 import { setEmailMockHandler } from "../lib/email/client";
 import bcrypt from "bcryptjs";
@@ -55,6 +56,14 @@ async function runRegressionTests() {
     assert(
       isAccountEmailVerifiedOrLegacy({ isVerified: false, createdAt: preCutoffDate }) === true,
       "Pre-cutoff account with isVerified=false is grandfathered"
+    );
+    assert(
+      isPreVerificationLegacyAccount({ createdAt: preCutoffDate }) === true,
+      "Pre-cutoff account is recognized for direct legacy login without OTP challenge"
+    );
+    assert(
+      isPreVerificationLegacyAccount({ createdAt: postCutoffDate }) === false,
+      "Post-cutoff account is NOT recognized as legacy (retains OTP verification)"
     );
     assert(
       isAccountEmailVerifiedOrLegacy({ isVerified: false, createdAt: postCutoffDate }) === false,

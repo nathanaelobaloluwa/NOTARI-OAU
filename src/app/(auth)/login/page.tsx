@@ -111,7 +111,43 @@ function LoginForm() {
         return;
       }
 
-      // Transition to Step 2: OTP Verification
+      // Legacy account direct login: authenticate immediately without OTP verification challenge
+      if (data.directLogin && data.directLoginToken) {
+        const authRes = await signIn("credentials", {
+          email: normalizedEmail,
+          autoLoginToken: data.directLoginToken,
+          redirect: false,
+        });
+
+        if (!authRes || authRes.error) {
+          const authErr = "Unable to complete sign-in. Please verify your credentials and try again.";
+          setErrorMessage(authErr);
+          toast.error("Sign-in failed", { description: authErr });
+          setIsLoading(false);
+          return;
+        }
+
+        toast.success("Welcome back!", {
+          description: "Signed in to your NOTARI portal.",
+        });
+
+        const session = await getSession();
+        const role = (session?.user as { role?: string })?.role || data.role;
+
+        if (callbackUrl && !callbackUrl.startsWith("/login")) {
+          router.push(callbackUrl);
+        } else if (role === "admin") {
+          router.push("/admin");
+        } else if (role === "organizer") {
+          router.push("/organizer");
+        } else {
+          router.push("/student");
+        }
+        router.refresh();
+        return;
+      }
+
+      // Transition to Step 2: OTP Verification (for post-cutoff accounts)
       setChallengeToken(data.challengeToken);
       setMaskedEmail(data.email || normalizedEmail);
       setCooldown(data.cooldownRemaining ?? 60);
@@ -420,63 +456,67 @@ function LoginForm() {
               className="w-full h-11 rounded-xl font-semibold shadow-md mt-2 flex items-center justify-center gap-2"
             >
               {isLoading ? (
-                <NotariLoader size="sm" variant="white" text="Validating credentials..." />
+                <NotariLoader size="sm" variant="white" text="Signing you in..." />
               ) : (
-                "Continue to Verification"
+                "Sign In"
               )}
             </Button>
           </form>
 
-          {/* Development Account Quick-Fill Helpers */}
-          <div className="relative my-6">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-200" />
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-white px-2 text-[10px] text-slate-400 font-medium">
-                Development Quick Fill (Emails)
-              </span>
-            </div>
-          </div>
+          {/* Development Account Quick-Fill Helpers (Development environment only) */}
+          {process.env.NODE_ENV === "development" && (
+            <>
+              <div className="relative my-6">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200" />
+                </div>
+                <div className="relative flex justify-center text-xs uppercase">
+                  <span className="bg-white px-2 text-[10px] text-slate-400 font-medium">
+                    Development Quick Fill (Emails)
+                  </span>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => {
-                setEmail("student@notari.oau.edu.ng");
-                setActiveTab("student");
-                setErrorMessage(null);
-              }}
-              className="py-2.5 px-1 text-[10px] sm:text-[11px] font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 transition-colors truncate disabled:opacity-50"
-            >
-              Dev Student
-            </button>
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => {
-                setEmail("organizer@notari.oau.edu.ng");
-                setActiveTab("organizer");
-                setErrorMessage(null);
-              }}
-              className="py-2.5 px-1 text-[10px] sm:text-[11px] font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 transition-colors truncate disabled:opacity-50"
-            >
-              Dev Org
-            </button>
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => {
-                setEmail("admin@notari.oau.edu.ng");
-                setActiveTab("admin");
-                setErrorMessage(null);
-              }}
-              className="py-2.5 px-1 text-[10px] sm:text-[11px] font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 transition-colors truncate disabled:opacity-50"
-            >
-              Dev Admin
-            </button>
-          </div>
+              <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => {
+                    setEmail("student@notari.oau.edu.ng");
+                    setActiveTab("student");
+                    setErrorMessage(null);
+                  }}
+                  className="py-2.5 px-1 text-[10px] sm:text-[11px] font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 transition-colors truncate disabled:opacity-50"
+                >
+                  Dev Student
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => {
+                    setEmail("organizer@notari.oau.edu.ng");
+                    setActiveTab("organizer");
+                    setErrorMessage(null);
+                  }}
+                  className="py-2.5 px-1 text-[10px] sm:text-[11px] font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 transition-colors truncate disabled:opacity-50"
+                >
+                  Dev Org
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => {
+                    setEmail("admin@notari.oau.edu.ng");
+                    setActiveTab("admin");
+                    setErrorMessage(null);
+                  }}
+                  className="py-2.5 px-1 text-[10px] sm:text-[11px] font-medium border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-600 transition-colors truncate disabled:opacity-50"
+                >
+                  Dev Admin
+                </button>
+              </div>
+            </>
+          )}
 
           <p className="text-center text-xs text-slate-500 mt-6">
             Don&apos;t have an account?{" "}

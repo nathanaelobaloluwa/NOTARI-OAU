@@ -57,17 +57,31 @@ export default function RegisterPage() {
 
       // Check if registration requires OTP email verification
       if (data?.data?.requireVerification) {
-        toast.success("Account created successfully!", {
-          description: data?.data?.deliveryError
-            ? "Account created. Please check verification instructions."
-            : "We've sent a 6-digit verification code to your university email.",
-        });
-        const query = new URLSearchParams({ email: payload.email });
-        if (data?.data?.devOtpCode) {
-          query.set("devOtp", data.data.devOtpCode);
+        const emailSent = data?.data?.emailSent !== false;
+        if (typeof window !== "undefined" && data?.data?.pendingVerificationToken) {
+          sessionStorage.setItem(
+            "notari_pending_verification_token",
+            data.data.pendingVerificationToken
+          );
         }
-        if (data?.data?.deliveryError) {
-          query.set("deliveryNotice", data.data.deliveryError);
+
+        if (emailSent) {
+          toast.success("Account created successfully!", {
+            description: "We've sent a 6-digit verification code to your email.",
+          });
+        } else {
+          toast.error("Verification email could not be delivered", {
+            description:
+              "Your account was created, but we couldn't send the code right now. You can retry on the next screen.",
+          });
+        }
+
+        const query = new URLSearchParams({
+          email: payload.email,
+          sent: emailSent ? "1" : "0",
+        });
+        if (!emailSent && data?.data?.deliveryError) {
+          query.set("deliveryError", data.data.deliveryError);
         }
         router.push(`/verify-email?${query.toString()}`);
         return;

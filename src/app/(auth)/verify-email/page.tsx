@@ -6,27 +6,55 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Mail, ArrowLeft, Loader2, RefreshCw, CheckCircle2, AlertCircle, Info } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import {
+  Mail,
+  ArrowLeft,
+  Loader2,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
+  Pencil,
+} from "lucide-react";
 import { toast } from "@/lib/toast";
 
 function VerifyEmailForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const emailParam = searchParams.get("email") || "";
-  const devOtpParam = searchParams.get("devOtp") || "";
-  const deliveryNoticeParam = searchParams.get("deliveryNotice") || "";
+  const sentParam = searchParams.get("sent");
+  const deliveryErrorParam = searchParams.get("deliveryError") || "";
 
-  const [email] = useState(emailParam);
-  const [devOtp, setDevOtp] = useState(devOtpParam);
-  const [deliveryNotice] = useState(deliveryNoticeParam);
+  const initialEmailFailed = sentParam === "0" || Boolean(deliveryErrorParam);
+
+  const [email, setEmail] = useState(emailParam);
   const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isResending, setIsResending] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(
+    initialEmailFailed
+      ? "We couldn't send your verification code right now. Please click 'Retry Sending Code' below."
+      : null
+  );
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [cooldown, setCooldown] = useState(60);
+  const [cooldown, setCooldown] = useState(initialEmailFailed ? 0 : 60);
+
+  // Email correction state
+  const [pendingToken, setPendingToken] = useState<string | null>(null);
+  const [isEditingEmail, setIsEditingEmail] = useState(false);
+  const [newEmailInput, setNewEmailInput] = useState(emailParam);
+  const [isUpdatingEmail, setIsUpdatingEmail] = useState(false);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const storedToken = sessionStorage.getItem("notari_pending_verification_token");
+      if (storedToken) {
+        setPendingToken(storedToken);
+      }
+    }
+  }, []);
 
   // Cooldown countdown timer
   useEffect(() => {
@@ -39,15 +67,10 @@ function VerifyEmailForm() {
 
   // Focus the first input on mount
   useEffect(() => {
-    inputRefs.current[0]?.focus();
-  }, []);
-
-  const maskEmail = (val: string) => {
-    if (!val || !val.includes("@")) return "your email";
-    const [user, domain] = val.split("@");
-    if (user.length <= 2) return `${user[0]}*@${domain}`;
-    return `${user[0]}${"*".repeat(Math.min(user.length - 2, 4))}${user[user.length - 1]}@${domain}`;
-  };
+    if (!isEditingEmail) {
+      inputRefs.current[0]?.focus();
+    }
+  }, [isEditingEmail]);
 
   const handleDigitChange = (index: number, val: string) => {
     const char = val.replace(/\D/g, "").slice(-1);
@@ -56,12 +79,10 @@ function VerifyEmailForm() {
     setDigits(newDigits);
     setErrorMessage(null);
 
-    // Auto-advance
     if (char && index < 5) {
       inputRefs.current[index + 1]?.focus();
     }
 
-    // Auto-submit if all 6 digits entered
     if (char && index === 5 && newDigits.every((d) => d !== "")) {
       submitCode(newDigits.join(""));
     }
@@ -125,12 +146,15 @@ function VerifyEmailForm() {
         return;
       }
 
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem("notari_pending_verification_token");
+      }
+
       setSuccessMessage("Email verified! Logging you into your NOTARI portal...");
       toast.success("Email verified!", {
         description: "Welcome to NOTARI! Logging you in...",
       });
 
-      // DIRECT AUTO-LOGIN: Authenticate session immediately with zero friction
       if (data.autoLoginToken) {
         const authRes = await signIn("credentials", {
           email: data.email || email,
@@ -152,9 +176,8 @@ function VerifyEmailForm() {
         }
       }
 
-      setTimeout(() => {
-        router.push("/login?verified=true");
-      }, 1200);
+      setIsVerifying(false);
+      router.push("/login?verified=true");
     } catch {
       const msg = "Network error occurred while verifying code. Please check your connection.";
       setErrorMessage(msg);
@@ -180,31 +203,96 @@ function VerifyEmailForm() {
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        const msg = data.message || "Failed to resend verification code.";
+        const msg =
+          data.message ||
+          "We could not deliver the verification email right now. Please try again.";
         setErrorMessage(msg);
-        toast.error("Resend Failed", { description: msg });
-        if (data.cooldownRemaining) {
-          setCooldown(data.cooldownRemaining);
-        }
+        toast.error("Email delivery failed", { description: msg });
+        setCooldown(typeof data.cooldownRemaining === "number" ? data.cooldownRemaining : 0);
       } else {
-        toast.success("New code sent!", {
-          description: `A fresh 6-digit code was sent to ${maskEmail(email)}.`,
+        toast.success("Verification code sent!", {
+          description: `A fresh 6-digit code was sent to ${email}.`,
         });
         setCooldown(data.cooldownRemaining || 60);
         setDigits(["", "", "", "", "", ""]);
         inputRefs.current[0]?.focus();
       }
     } catch {
-      toast.error("Network Error", {
-        description: "Failed to connect to verification server.",
-      });
+      const msg = "Failed to connect to the verification server. Please check your connection.";
+      setErrorMessage(msg);
+      toast.error("Network Error", { description: msg });
     } finally {
       setIsResending(false);
     }
   };
 
+  const handleUpdateEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingToken || !newEmailInput.trim()) return;
+
+    setIsUpdatingEmail(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const res = await fetch("/api/auth/update-pending-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pendingVerificationToken: pendingToken,
+          newEmail: newEmailInput.trim().toLowerCase(),
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok && res.status !== 502) {
+        const msg = data.message || "Could not update email address.";
+        setErrorMessage(msg);
+        toast.error("Email update failed", { description: msg });
+        setIsUpdatingEmail(false);
+        return;
+      }
+
+      if (data.pendingVerificationToken && typeof window !== "undefined") {
+        sessionStorage.setItem(
+          "notari_pending_verification_token",
+          data.pendingVerificationToken
+        );
+        setPendingToken(data.pendingVerificationToken);
+      }
+
+      const updatedEmail = data.email || newEmailInput.trim().toLowerCase();
+      setEmail(updatedEmail);
+      setIsEditingEmail(false);
+      setDigits(["", "", "", "", "", ""]);
+
+      if (data.emailSent) {
+        toast.success("Email updated!", {
+          description: `A 6-digit verification code has been sent to ${updatedEmail}.`,
+        });
+        setCooldown(data.cooldownRemaining || 60);
+      } else {
+        setErrorMessage(
+          data.message ||
+            "Email updated, but we could not send the verification code right now. Please retry."
+        );
+        toast.error("Delivery failed", {
+          description: "Email updated, but delivery failed. Click Retry Sending Code.",
+        });
+        setCooldown(0);
+      }
+    } catch {
+      toast.error("Network Error", {
+        description: "Could not reach the server to update your email address.",
+      });
+    } finally {
+      setIsUpdatingEmail(false);
+    }
+  };
+
   return (
-    <Card className="p-6 sm:p-8 border-slate-200/80 shadow-xl bg-white rounded-2xl max-w-md mx-auto">
+    <Card className="p-6 sm:p-8 border-slate-200/80 shadow-xl bg-white rounded-2xl max-w-md w-full mx-auto">
       <div className="space-y-2 text-center mb-6">
         <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center mx-auto text-notari-primary mb-3">
           <Mail className="w-6 h-6" />
@@ -213,51 +301,69 @@ function VerifyEmailForm() {
           Verify Your Email
         </h1>
         <p className="text-xs sm:text-sm text-slate-500">
-          Enter the 6-digit code sent to{" "}
-          <strong className="text-notari-dark font-semibold">
-            {maskEmail(email)}
+          Enter the 6-digit verification code sent to{" "}
+          <strong className="text-notari-dark font-semibold break-all">
+            {email || "your email address"}
           </strong>
         </p>
+
+        {pendingToken && !isEditingEmail && (
+          <button
+            type="button"
+            onClick={() => {
+              setNewEmailInput(email);
+              setIsEditingEmail(true);
+              setErrorMessage(null);
+            }}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-notari-primary hover:underline cursor-pointer mt-1"
+          >
+            <Pencil className="w-3 h-3" />
+            <span>Wrong email? Correct address</span>
+          </button>
+        )}
       </div>
 
-      {/* Delivery Notice */}
-      {deliveryNotice && (
-        <div className="mb-4 p-3 rounded-xl bg-blue-50 border border-blue-200/80 text-blue-900 text-xs space-y-1">
-          <div className="font-semibold text-blue-950 flex items-center gap-1.5">
-            <Info className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>Email Delivery Notice</span>
-          </div>
-          <p className="text-[11px] text-blue-800 leading-relaxed">
-            {deliveryNotice.includes("You can only send testing emails")
-              ? "Resend test tier restriction: In unverified test mode, Resend can only deliver to the account owner (ajekiigbenathanael@gmail.com). To deliver to other emails, verify a domain on resend.com/domains."
-              : deliveryNotice}
-          </p>
-        </div>
-      )}
-
-      {/* Dev OTP Helper */}
-      {devOtp && (
-        <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-900 text-xs space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-[11px] uppercase tracking-wider text-amber-800">
-              🛠️ Development Test Helper
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                const chars = devOtp.slice(0, 6).split("");
-                setDigits(chars);
-                submitCode(devOtp.slice(0, 6));
-              }}
-              className="text-[10px] font-bold text-notari-primary hover:underline cursor-pointer"
+      {/* Inline Email Correction Form */}
+      {isEditingEmail && (
+        <form onSubmit={handleUpdateEmail} className="mb-5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+          <label className="text-xs font-semibold text-slate-700 block">
+            Correct your email address
+          </label>
+          <Input
+            type="email"
+            value={newEmailInput}
+            onChange={(e) => setNewEmailInput(e.target.value)}
+            placeholder="student@oauife.edu.ng"
+            required
+            disabled={isUpdatingEmail}
+            icon={<Mail className="w-4 h-4" />}
+          />
+          <div className="flex items-center gap-2">
+            <Button
+              type="submit"
+              disabled={isUpdatingEmail}
+              className="flex-1 h-9 rounded-lg text-xs font-semibold"
             >
-              Auto-fill & Verify
-            </button>
+              {isUpdatingEmail ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                  <span>Updating & Sending...</span>
+                </>
+              ) : (
+                <span>Save & Send Code</span>
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isUpdatingEmail}
+              onClick={() => setIsEditingEmail(false)}
+              className="h-9 rounded-lg text-xs"
+            >
+              Cancel
+            </Button>
           </div>
-          <p className="text-[11px] text-amber-700">
-            Resend test code: <strong className="font-mono text-sm tracking-wider">{devOtp}</strong>
-          </p>
-        </div>
+        </form>
       )}
 
       {/* Alert Messages */}
@@ -269,9 +375,22 @@ function VerifyEmailForm() {
       )}
 
       {errorMessage && (
-        <div className="mb-5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2 animate-in fade-in">
-          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{errorMessage}</span>
+        <div className="mb-5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-2 animate-in fade-in">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{errorMessage}</span>
+          </div>
+          {cooldown === 0 && (
+            <button
+              type="button"
+              disabled={isResending}
+              onClick={handleResend}
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold text-rose-900 underline hover:no-underline cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${isResending ? "animate-spin" : ""}`} />
+              <span>{isResending ? "Retrying delivery..." : "Retry Sending Code"}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -321,7 +440,7 @@ function VerifyEmailForm() {
         </Button>
       </form>
 
-      {/* Resend Cooldown & Action */}
+      {/* Resend Cooldown & Navigation */}
       <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col items-center gap-3 text-xs text-slate-500">
         <div className="flex items-center gap-1.5">
           <span>Didn&apos;t receive the email?</span>
@@ -348,13 +467,22 @@ function VerifyEmailForm() {
           )}
         </div>
 
-        <Link
-          href="/login"
-          className="inline-flex items-center gap-1.5 text-slate-500 hover:text-notari-dark transition-colors font-medium mt-1"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Back to Login</span>
-        </Link>
+        <div className="flex items-center gap-4 mt-1">
+          <Link
+            href="/register"
+            className="inline-flex items-center gap-1 text-slate-500 hover:text-notari-dark transition-colors font-medium"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Registration</span>
+          </Link>
+          <span className="text-slate-300">|</span>
+          <Link
+            href="/login"
+            className="text-slate-500 hover:text-notari-dark transition-colors font-medium"
+          >
+            Back to Login
+          </Link>
+        </div>
       </div>
     </Card>
   );

@@ -135,7 +135,7 @@ async function runTestSuite() {
     email: "adeola@oau.edu.ng",
     otpCode: "381940",
   });
-  assert(regEmail.subject.includes("381940"), "Registration email subject includes OTP code");
+  assert(!regEmail.subject.includes("381940"), "Registration email subject does NOT leak OTP code");
   assert(regEmail.html.includes("381940"), "Registration HTML body includes prominent OTP code");
   assert(regEmail.html.includes("NOTARI"), "Registration HTML includes NOTARI brand header");
   assert(regEmail.text.includes("381940"), "Registration plain text version includes OTP code");
@@ -147,7 +147,7 @@ async function runTestSuite() {
     ipAddress: "197.210.55.10",
     userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
   });
-  assert(loginEmail.subject.includes("710294"), "Login email subject includes OTP code");
+  assert(!loginEmail.subject.includes("710294"), "Login email subject does NOT leak OTP code");
   assert(loginEmail.html.includes("197.210.55.10"), "Login email includes requesting IP address context");
   assert(loginEmail.text.includes("710294"), "Login plain text version includes OTP code");
 

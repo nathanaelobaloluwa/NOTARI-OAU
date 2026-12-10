@@ -80,7 +80,7 @@ export function HeaderProfileAvatar({
 
   // Destination for profile/settings link
   const profileHref =
-    role === "admin"
+    role === "admin" || role === "superadmin"
       ? "/admin/settings"
       : role === "organizer" || isOrganizer
       ? "/organizer/profile"
@@ -120,11 +120,19 @@ export function HeaderProfileAvatar({
   };
 
   const getRoleBadge = () => {
-    if (role === "admin") {
+    if (role === "superadmin") {
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
           <ShieldCheck className="w-3 h-3 text-blue-600" />
           <span>Superadmin</span>
+        </span>
+      );
+    }
+    if (role === "admin") {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+          <ShieldCheck className="w-3 h-3 text-blue-600" />
+          <span>Admin</span>
         </span>
       );
     }
@@ -332,7 +340,7 @@ export function HeaderProfileAvatar({
             )}
 
             {/* Admin Links */}
-            {(role === "admin" || variant === "admin") && (
+            {(role === "admin" || role === "superadmin" || variant === "admin") && (
               <>
                 <Link
                   href="/admin"

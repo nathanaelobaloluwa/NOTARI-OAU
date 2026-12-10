@@ -5,7 +5,7 @@ import { Footer } from "@/components/shared/footer";
 import { StudentPortalShell } from "@/components/student/student-portal-shell";
 import { OrganizerPortalShell } from "@/components/organizer/organizer-portal-shell";
 import { AdminPortalShell } from "@/components/admin/admin-portal-shell";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 
 export default async function PublicLayout({
   children,
@@ -31,7 +31,7 @@ export default async function PublicLayout({
     (session.user as { isOrganizer?: boolean })?.isOrganizer || role === USER_ROLES.ORGANIZER
   );
 
-  if (role === USER_ROLES.ADMIN) {
+  if (isAdminRole(role)) {
     return <AdminPortalShell>{children}</AdminPortalShell>;
   }
 

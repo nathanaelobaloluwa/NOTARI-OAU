@@ -2,7 +2,7 @@ import React from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/auth";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole, dashboardPathForRole } from "@/constants/roles";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Shield, Ticket, Users } from "lucide-react";
@@ -14,8 +14,8 @@ export default async function AboutPage() {
     const isOrganizer = Boolean(
       (session.user as { isOrganizer?: boolean })?.isOrganizer || role === USER_ROLES.ORGANIZER
     );
-    if (role === USER_ROLES.ADMIN) {
-      redirect("/admin");
+    if (isAdminRole(role)) {
+      redirect(dashboardPathForRole(role));
     } else if (isOrganizer) {
       redirect("/organizer");
     } else {

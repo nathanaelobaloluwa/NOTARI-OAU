@@ -1,7 +1,7 @@
 import React from "react";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/auth";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole, dashboardPathForRole } from "@/constants/roles";
 import { getStudentHistory, StudentHistoryItem, HistoryCounts } from "@/lib/student/service";
 import { StudentHistoryClient } from "@/components/student/StudentHistoryClient";
 
@@ -19,8 +19,8 @@ export default async function StudentHistoryPage() {
 
   const role = (session.user as { role?: string }).role;
   if (role !== USER_ROLES.STUDENT) {
-    if (role === USER_ROLES.ADMIN) {
-      redirect("/admin");
+    if (isAdminRole(role)) {
+      redirect(dashboardPathForRole(role));
     } else if (role === USER_ROLES.ORGANIZER) {
       redirect("/organizer");
     } else {

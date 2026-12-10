@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/auth";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { Bookmark } from "@/models/Bookmark";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole, dashboardPathForRole } from "@/constants/roles";
 import { EVENT_STATUS } from "@/constants/oau";
 import {
   StudentSavedEventsList,
@@ -43,8 +43,8 @@ export default async function StudentSavedEventsPage() {
   // 2. Strict role enforcement: Only students can access
   const role = (session.user as { role?: string }).role;
   if (role !== USER_ROLES.STUDENT) {
-    if (role === USER_ROLES.ADMIN) {
-      redirect("/admin");
+    if (isAdminRole(role)) {
+      redirect(dashboardPathForRole(role));
     } else if (role === USER_ROLES.ORGANIZER) {
       redirect("/organizer");
     } else {

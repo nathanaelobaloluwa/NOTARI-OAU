@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { dashboardPathForRole } from "@/constants/roles";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
@@ -21,10 +22,11 @@ export function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const userRole = (session?.user as { role?: string })?.role;
-  const dashboardHref =
-    userRole === "admin" ? "/admin" : userRole === "organizer" ? "/organizer" : "/student";
+  const dashboardHref = dashboardPathForRole(userRole);
   const dashboardLabel =
-    userRole === "admin"
+    userRole === "superadmin"
+      ? "Superadmin Console"
+      : userRole === "admin"
       ? "Admin Portal"
       : userRole === "organizer"
       ? "Organizer Portal"

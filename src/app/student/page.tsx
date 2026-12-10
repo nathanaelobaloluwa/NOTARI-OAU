@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/auth";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User, Ticket, Bookmark as BookmarkModel } from "@/models";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole, dashboardPathForRole } from "@/constants/roles";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/shared/status-pill";
@@ -37,8 +37,8 @@ export default async function StudentDashboardPage() {
   // 2. Enforce strict role authorization
   const role = (session.user as { role?: string }).role;
   if (role !== USER_ROLES.STUDENT) {
-    if (role === USER_ROLES.ADMIN) {
-      redirect("/admin");
+    if (isAdminRole(role)) {
+      redirect(dashboardPathForRole(role));
     } else if (role === USER_ROLES.ORGANIZER) {
       redirect("/organizer");
     } else {

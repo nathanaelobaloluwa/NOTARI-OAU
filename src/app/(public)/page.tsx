@@ -11,7 +11,7 @@ import { CampusHeroVisual } from "@/components/home/CampusHeroVisual";
 import { EventFlyerImage } from "@/components/shared/event-flyer-image";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { Event } from "@/models/Event";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole, dashboardPathForRole } from "@/constants/roles";
 import { EVENT_STATUS, OAU_FACULTIES, EVENT_CATEGORIES, formatFacultyLabel } from "@/constants/oau";
 import {
   Search,
@@ -32,8 +32,8 @@ export default async function HomePage() {
     const isOrganizer = Boolean(
       (session.user as { isOrganizer?: boolean })?.isOrganizer || role === USER_ROLES.ORGANIZER
     );
-    if (role === USER_ROLES.ADMIN) {
-      redirect("/admin");
+    if (isAdminRole(role)) {
+      redirect(dashboardPathForRole(role));
     } else if (isOrganizer) {
       redirect("/organizer");
     } else {

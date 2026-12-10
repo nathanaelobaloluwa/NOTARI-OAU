@@ -20,7 +20,7 @@ import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { User } from "../models/User";
 import { Otp } from "../models/Otp";
-import { USER_ROLES } from "../constants/roles";
+import { USER_ROLES, LOGIN_PORTALS } from "../constants/roles";
 import { EMAIL_VERIFICATION_CUTOFF } from "../lib/auth/legacy-verification";
 import { setEmailMockHandler } from "../lib/email/client";
 import {
@@ -127,7 +127,8 @@ async function runDirectLoginTests() {
         ...fixture.extra,
       });
 
-      const sessionUser = await authenticateWithPassword(fixture.email, TEST_PASSWORD);
+      const portal = fixture.role === USER_ROLES.ADMIN ? LOGIN_PORTALS.ADMIN : LOGIN_PORTALS.MEMBER;
+      const sessionUser = await authenticateWithPassword(fixture.email, TEST_PASSWORD, undefined, portal);
       assert(sessionUser !== null && sessionUser.role === fixture.role, `${fixture.label}: direct login succeeds with correct role`);
 
       const refreshed = await User.findOne({ email: fixture.email });

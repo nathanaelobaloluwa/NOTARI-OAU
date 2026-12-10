@@ -59,11 +59,11 @@ async function runRegressionTests() {
     );
     assert(
       isPreVerificationLegacyAccount({ createdAt: preCutoffDate }) === true,
-      "Pre-cutoff account is recognized for direct legacy login without OTP challenge"
+      "Pre-cutoff account is recognized as legacy (grandfathered from initial email verification only)"
     );
     assert(
       isPreVerificationLegacyAccount({ createdAt: postCutoffDate }) === false,
-      "Post-cutoff account is NOT recognized as legacy (retains OTP verification)"
+      "Post-cutoff account is NOT recognized as legacy (must complete initial email verification)"
     );
     assert(
       isAccountEmailVerifiedOrLegacy({ isVerified: false, createdAt: postCutoffDate }) === false,

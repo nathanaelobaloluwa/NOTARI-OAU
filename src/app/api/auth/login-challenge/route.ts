@@ -66,24 +66,12 @@ export async function POST(req: NextRequest) {
     const ipAddress = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
     const userAgent = req.headers.get("user-agent") || "unknown";
 
-    // 1. Legacy accounts (created before email verification cutoff):
-    // Complete authentication directly without displaying the new OTP verification challenge.
-    if (isPreVerificationLegacyAccount(user)) {
-      if (!user.isVerified) {
-        user.isVerified = true;
-        await user.save();
-      }
-
-      const directLoginToken = createChallengeToken(user._id.toString(), normalizedEmail);
-
-      return NextResponse.json({
-        success: true,
-        directLogin: true,
-        directLoginToken,
-        email: normalizedEmail,
-        role: user.role,
-        message: "Credentials verified. Signing you in...",
-      });
+    // 1. Legacy accounts (created before email verification cutoff): grandfather the
+    // initial registration email-verification requirement only. These accounts still
+    // proceed through the standard login OTP challenge below like any other account.
+    if (!user.isVerified && isPreVerificationLegacyAccount(user)) {
+      user.isVerified = true;
+      await user.save();
     }
 
     // 2. Newly registered accounts: enforce initial registration email verification

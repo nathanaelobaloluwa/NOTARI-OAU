@@ -1,5 +1,12 @@
 import type { NextAuthConfig } from "next-auth";
-import { USER_ROLES, UserRole } from "@/constants/roles";
+import {
+  USER_ROLES,
+  UserRole,
+  dashboardPathForRole,
+  isAdminRole,
+  isSuperadminRole,
+  isSuperadminOnlyPath,
+} from "@/constants/roles";
 
 export const authConfig: NextAuthConfig = {
   pages: {
@@ -17,63 +24,64 @@ export const authConfig: NextAuthConfig = {
         (auth?.user as { isOrganizer?: boolean })?.isOrganizer || role === USER_ROLES.ORGANIZER
       );
 
+      const home = dashboardPathForRole(role, isOrganizer);
+      const loginPathFor = (path: string) => {
+        const portal = path.startsWith("/superadmin")
+          ? "/login/superadmin"
+          : path.startsWith("/admin")
+            ? "/login/admin"
+            : "/login";
+        const url = new URL(portal, nextUrl);
+        url.searchParams.set("callbackUrl", path);
+        return Response.redirect(url);
+      };
+
       // 1. Student routes protection: Only student role
       if (pathname.startsWith("/student")) {
         if (!isLoggedIn) return false;
         if (role !== USER_ROLES.STUDENT) {
-          if (role === USER_ROLES.ORGANIZER) {
-            return Response.redirect(new URL("/organizer", nextUrl));
-          }
-          if (role === USER_ROLES.ADMIN) {
-            return Response.redirect(new URL("/admin", nextUrl));
-          }
-          return false;
+          return Response.redirect(new URL(home, nextUrl));
         }
         return true;
       }
 
-      // 2. Organizer routes protection: Either dedicated organizer role or approved student organizer capability
+      // 2. Organizer routes protection: dedicated organizer role or approved student organizer capability
       if (pathname.startsWith("/organizer")) {
         if (!isLoggedIn) return false;
-        if (!isOrganizer) {
-          if (role === USER_ROLES.STUDENT) {
-            return Response.redirect(new URL("/student", nextUrl));
-          }
-          if (role === USER_ROLES.ADMIN) {
-            return Response.redirect(new URL("/admin", nextUrl));
-          }
-          return false;
+        if (!isOrganizer || isAdminRole(role)) {
+          return Response.redirect(new URL(home, nextUrl));
         }
         return true;
       }
 
-      // 3. Superadmin routes protection: Only admin role
+      // 3. Superadmin-only areas (/superadmin, /admin/financial, /admin/users): Superadmin role only
+      if (isSuperadminOnlyPath(pathname)) {
+        if (!isLoggedIn) return loginPathFor(pathname);
+        if (!isSuperadminRole(role)) {
+          return Response.redirect(new URL(home, nextUrl));
+        }
+        return true;
+      }
+
+      // 4. Admin Portal: Admin or Superadmin
       if (pathname.startsWith("/admin")) {
-        if (!isLoggedIn) return false;
-        if (role !== USER_ROLES.ADMIN) {
-          if (role === USER_ROLES.STUDENT) {
-            return Response.redirect(new URL("/student", nextUrl));
-          }
-          if (role === USER_ROLES.ORGANIZER) {
-            return Response.redirect(new URL("/organizer", nextUrl));
-          }
-          return false;
+        if (!isLoggedIn) return loginPathFor(pathname);
+        if (!isAdminRole(role)) {
+          return Response.redirect(new URL(home, nextUrl));
         }
         return true;
       }
 
-      // 4. Redirect logged-in users away from visitor-only & auth pages to their respective dashboards
+      // 5. Redirect logged-in users away from visitor-only & auth pages to their respective dashboards
       if (
         isLoggedIn &&
-        (pathname === "/" || pathname === "/about" || pathname === "/login" || pathname === "/register")
+        (pathname === "/" ||
+          pathname === "/about" ||
+          pathname === "/register" ||
+          pathname === "/login" ||
+          pathname.startsWith("/login/"))
       ) {
-        if (role === USER_ROLES.ADMIN) {
-          return Response.redirect(new URL("/admin", nextUrl));
-        } else if (isOrganizer) {
-          return Response.redirect(new URL("/organizer", nextUrl));
-        } else {
-          return Response.redirect(new URL("/student", nextUrl));
-        }
+        return Response.redirect(new URL(home, nextUrl));
       }
 
       return true;

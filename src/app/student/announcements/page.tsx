@@ -1,7 +1,7 @@
 import React from "react";
 import { auth } from "@/lib/auth/auth";
 import { redirect } from "next/navigation";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { StudentAnnouncementsClient } from "@/components/student/StudentAnnouncementsClient";
 
 export const metadata = {
@@ -17,7 +17,7 @@ export default async function StudentAnnouncementsPage() {
   }
 
   const role = (session.user as { role?: string })?.role;
-  if (role !== USER_ROLES.STUDENT && role !== USER_ROLES.ADMIN && role !== USER_ROLES.ORGANIZER) {
+  if (role !== USER_ROLES.STUDENT && !isAdminRole(role) && role !== USER_ROLES.ORGANIZER) {
     redirect("/login");
   }
 

@@ -10,6 +10,11 @@ import {
   isAccountEmailVerifiedOrLegacy,
   isPreVerificationLegacyAccount,
 } from "@/lib/auth/legacy-verification";
+import { LoginPortal, LOGIN_PORTALS, PORTAL_ALLOWED_ROLES, UserRole, parseLoginPortal } from "@/constants/roles";
+
+// Pre-computed bcrypt hash of a random value. Compared against when no account
+// matches, so response timing does not reveal whether an email is registered.
+const DUMMY_PASSWORD_HASH = "$2b$12$5.f2drP8kK4ryuu4uY.lsewT4g4Zqttl5lkbJH418Ga4Fv5/JvVGC";
 
 /**
  * Thrown when credentials are valid but the account's registration email has not
@@ -24,6 +29,15 @@ export class EmailNotVerifiedError extends CredentialsSignin {
 /** Thrown when credentials are valid but the account has been suspended. */
 export class AccountSuspendedError extends CredentialsSignin {
   code = "AccountSuspended";
+}
+
+/**
+ * Thrown when valid credentials are used on a login portal that does not serve
+ * the account's role (e.g. an Admin signing in on the Superadmin portal). Only
+ * raised after the password is verified, so it never reveals account existence.
+ */
+export class WrongPortalError extends CredentialsSignin {
+  code = "WrongPortal";
 }
 
 function parseDevice(userAgent: string): string {
@@ -89,13 +103,20 @@ async function recordLoginAndBuildSessionUser(user: IUserDocument, req: MinimalR
 export async function authenticateWithPassword(
   email: string,
   password: string,
-  req?: MinimalRequest
+  req?: MinimalRequest,
+  portal: LoginPortal = LOGIN_PORTALS.MEMBER
 ) {
   const normalizedEmail = email.toLowerCase().trim();
   await connectToDatabase();
 
   const user = await User.findOne({ email: normalizedEmail }).select("+password");
   if (!user || !user.password) {
+    await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
+    throw new CredentialsSignin();
+  }
+
+  const isPasswordValid = await bcrypt.compare(password, user.password);
+  if (!isPasswordValid) {
     throw new CredentialsSignin();
   }
 
@@ -103,9 +124,9 @@ export async function authenticateWithPassword(
     throw new AccountSuspendedError();
   }
 
-  const isPasswordValid = await bcrypt.compare(password, user.password);
-  if (!isPasswordValid) {
-    throw new CredentialsSignin();
+  // Each login portal only serves specific roles; role comes from the database.
+  if (!PORTAL_ALLOWED_ROLES[portal].includes(user.role as UserRole)) {
+    throw new WrongPortalError();
   }
 
   // Legacy accounts (created before the email verification cutoff) are
@@ -140,6 +161,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
         autoLoginToken: { label: "Auto Login Token", type: "text" },
+        portal: { label: "Portal", type: "text" },
       },
       async authorize(credentials, req) {
         if (!credentials) return null;
@@ -173,7 +195,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
         // 1. Normal email + password login. No OTP challenge.
         if (email && password) {
-          return authenticateWithPassword(email, password, req);
+          return authenticateWithPassword(email, password, req, parseLoginPortal(credentials.portal));
         }
 
         return null;

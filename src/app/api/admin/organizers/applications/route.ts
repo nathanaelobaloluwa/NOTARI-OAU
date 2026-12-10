@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
+import { isActiveAdminInDb } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { OrganizerApplication } from "@/models/OrganizerApplication";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { APPLICATION_STATUS, APPLICANT_TYPES } from "@/constants/organizer";
 
 /**
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, message: "Unauthorized." }, { status: 401 });
     }
 
-    if (session.user.role !== USER_ROLES.ADMIN) {
+    if (!isAdminRole(session.user.role) || !(await isActiveAdminInDb(session.user.id))) {
       return NextResponse.json(
         { success: false, message: "Forbidden: Superadmin access required." },
         { status: 403 }

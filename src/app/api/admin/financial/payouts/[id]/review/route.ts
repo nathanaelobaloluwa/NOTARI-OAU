@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth/rbac";
+import { requireSuperadmin } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { reviewPayoutRequest } from "@/lib/financial/payout";
 import { reviewPayoutRequestSchema } from "@/validators/financial";
@@ -13,7 +13,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const admin = await requireAdmin();
+    const admin = await requireSuperadmin();
     const { id } = await params;
     await connectToDatabase();
 

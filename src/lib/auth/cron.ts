@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import crypto from "crypto";
 import { env } from "@/config/env";
 import { auth } from "@/lib/auth/auth";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 
 /**
  * Constant-time string equality check to defend against timing attacks.
@@ -41,7 +41,7 @@ export async function authorizeCronRequest(req: NextRequest): Promise<boolean> {
   try {
     const session = await auth();
     const role = (session?.user as { role?: string })?.role;
-    if (role === USER_ROLES.ADMIN) {
+    if (isAdminRole(role)) {
       return true;
     }
   } catch {

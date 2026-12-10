@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { announcementService } from "@/services/announcement.service";
 import { organizerBroadcastSchema } from "@/validators/announcement";
 
@@ -14,7 +14,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const userRole = (session?.user as { role?: string })?.role;
     const isOrganizer = (session?.user as { isOrganizer?: boolean })?.isOrganizer;
 
-    if (!session?.user?.id || (userRole !== USER_ROLES.ORGANIZER && !isOrganizer && userRole !== USER_ROLES.ADMIN)) {
+    if (!session?.user?.id || (userRole !== USER_ROLES.ORGANIZER && !isOrganizer && !isAdminRole(userRole))) {
       return NextResponse.json(
         { success: false, message: "Unauthorized. Organizer privileges required." },
         { status: 403 }

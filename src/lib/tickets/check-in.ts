@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { isAdminRole } from "@/constants/roles";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { Ticket, ITicketDocument } from "@/models/Ticket";
 import { Event } from "@/models/Event";
@@ -90,7 +91,7 @@ async function verifyOperatorEventAuthorization(
   }
 
   // Superadmins have universal check-in oversight
-  if (operator.role === "admin") {
+  if (isAdminRole(operator.role)) {
     return { authorized: true, event };
   }
 

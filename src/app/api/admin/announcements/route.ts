@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
-import { USER_ROLES } from "@/constants/roles";
+import { isActiveAdminInDb } from "@/lib/auth/rbac";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { announcementService } from "@/services/announcement.service";
 import {
   announcementCreateSchema,
@@ -12,7 +13,7 @@ export async function GET(req: NextRequest) {
     const session = await auth();
     const role = (session?.user as { role?: string })?.role;
 
-    if (!session?.user?.id || role !== USER_ROLES.ADMIN) {
+    if (!session?.user?.id || !isAdminRole(role) || !(await isActiveAdminInDb(session.user.id))) {
       return NextResponse.json(
         { success: false, message: "Unauthorized. Admin privileges required." },
         { status: 403 }
@@ -59,7 +60,7 @@ export async function POST(req: NextRequest) {
     const session = await auth();
     const role = (session?.user as { role?: string })?.role;
 
-    if (!session?.user?.id || role !== USER_ROLES.ADMIN) {
+    if (!session?.user?.id || !isAdminRole(role) || !(await isActiveAdminInDb(session.user.id))) {
       return NextResponse.json(
         { success: false, message: "Unauthorized. Admin privileges required." },
         { status: 403 }

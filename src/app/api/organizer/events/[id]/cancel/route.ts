@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminRole } from "@/constants/roles";
 import mongoose from "mongoose";
 import { requireApprovedOrganizer } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
@@ -33,7 +34,7 @@ export async function POST(
       event.organizerId.toString() === user.id ||
       Boolean(user.organizerProfile && event.organizerId.toString() === user.organizerProfile._id.toString());
 
-    if (user.role !== "admin" && !isOwner) {
+    if (!isAdminRole(user.role) && !isOwner) {
       return NextResponse.json(
         { success: false, message: "Forbidden: You cannot cancel events owned by another organizer." },
         { status: 403 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth/rbac";
+import { requireSuperadmin } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { getPlatformReconciliationIssues } from "@/lib/financial/ledger";
 
@@ -9,7 +9,7 @@ import { getPlatformReconciliationIssues } from "@/lib/financial/ledger";
  */
 export async function GET() {
   try {
-    await requireAdmin();
+    await requireSuperadmin();
     await connectToDatabase();
 
     const reconciliation = await getPlatformReconciliationIssues();

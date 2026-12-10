@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth/rbac";
+import { requireSuperadmin } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { RefundRequest } from "@/models/RefundRequest";
 
@@ -9,7 +9,7 @@ import { RefundRequest } from "@/models/RefundRequest";
  */
 export async function GET(req: NextRequest) {
   try {
-    await requireAdmin();
+    await requireSuperadmin();
     await connectToDatabase();
 
     const searchParams = req.nextUrl.searchParams;

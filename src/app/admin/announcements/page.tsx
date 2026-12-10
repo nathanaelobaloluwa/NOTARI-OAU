@@ -1,7 +1,7 @@
 import React from "react";
 import { auth } from "@/lib/auth/auth";
 import { redirect } from "next/navigation";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { AdminAnnouncementsClient } from "@/components/admin/AdminAnnouncementsClient";
 
 export const metadata = {
@@ -17,7 +17,7 @@ export default async function AdminAnnouncementsPage() {
   }
 
   const role = (session.user as { role?: string })?.role;
-  if (role !== USER_ROLES.ADMIN) {
+  if (!isAdminRole(role)) {
     redirect("/student");
   }
 

@@ -21,7 +21,9 @@ export const config = {
     "/student/:path*",
     "/organizer/:path*",
     "/admin/:path*",
+    "/superadmin/:path*",
     "/login",
+    "/login/:path*",
     "/register",
   ],
 };

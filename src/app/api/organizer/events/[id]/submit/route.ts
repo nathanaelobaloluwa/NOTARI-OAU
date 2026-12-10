@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminRole } from "@/constants/roles";
 import mongoose from "mongoose";
 import { requireApprovedOrganizer } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
@@ -34,7 +35,7 @@ export async function POST(
       event.organizerId.toString() === userWithProfile.id ||
       Boolean(userWithProfile.organizerProfile && event.organizerId.toString() === userWithProfile.organizerProfile._id.toString());
 
-    if (userWithProfile.role !== "admin" && !isOwner) {
+    if (!isAdminRole(userWithProfile.role) && !isOwner) {
       return NextResponse.json(
         { success: false, message: "Forbidden: You cannot submit events owned by another organizer." },
         { status: 403 }

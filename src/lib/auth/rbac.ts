@@ -1,5 +1,5 @@
 import { auth } from "./auth";
-import { UserRole, USER_ROLES, ORGANIZER_STATUS } from "@/constants/roles";
+import { UserRole, USER_ROLES, ORGANIZER_STATUS, isAdminRole } from "@/constants/roles";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
 import { OrganizerProfile, IOrganizerProfileDocument } from "@/models/OrganizerProfile";
@@ -71,10 +71,47 @@ export async function requireRole(allowedRoles: UserRole[]): Promise<Authenticat
 }
 
 /**
- * Requires Superadmin permissions
+ * Re-checks the session user's role and status against MongoDB so that a
+ * demoted or suspended account cannot keep privileged access via a stale JWT.
+ */
+async function requireDbVerifiedRole(allowedRoles: UserRole[]): Promise<AuthenticatedUser> {
+  const user = await requireRole(allowedRoles);
+
+  await connectToDatabase();
+  const dbUser = await User.findById(user.id).select("role status").lean();
+
+  if (!dbUser || dbUser.status === "suspended") {
+    throw new ForbiddenError("Access denied. This account is not active.");
+  }
+  if (!allowedRoles.includes(dbUser.role as UserRole)) {
+    throw new ForbiddenError("Access denied. Insufficient permissions.");
+  }
+
+  return { ...user, role: dbUser.role as UserRole };
+}
+
+/**
+ * Boolean form of the database check used by routes that build their own
+ * error responses: true only for an active Admin or Superadmin account.
+ */
+export async function isActiveAdminInDb(userId: string): Promise<boolean> {
+  await connectToDatabase();
+  const dbUser = await User.findById(userId).select("role status").lean();
+  return Boolean(dbUser && dbUser.status !== "suspended" && isAdminRole(dbUser.role));
+}
+
+/**
+ * Requires Admin Portal permissions (Admin or Superadmin), verified against the database.
  */
 export async function requireAdmin(): Promise<AuthenticatedUser> {
-  return requireRole([USER_ROLES.ADMIN]);
+  return requireDbVerifiedRole([USER_ROLES.ADMIN, USER_ROLES.SUPERADMIN]);
+}
+
+/**
+ * Requires Superadmin permissions, verified against the database.
+ */
+export async function requireSuperadmin(): Promise<AuthenticatedUser> {
+  return requireDbVerifiedRole([USER_ROLES.SUPERADMIN]);
 }
 
 /**
@@ -83,7 +120,7 @@ export async function requireAdmin(): Promise<AuthenticatedUser> {
 export async function requireOrganizer(): Promise<AuthenticatedUser> {
   const user = await requireAuth();
 
-  if (user.role === USER_ROLES.ADMIN || user.role === USER_ROLES.ORGANIZER || user.isOrganizer) {
+  if (isAdminRole(user.role) || user.role === USER_ROLES.ORGANIZER || user.isOrganizer) {
     return user;
   }
 
@@ -99,7 +136,7 @@ export async function requireApprovedOrganizer(
 ): Promise<AuthenticatedUser & { organizerProfile?: IOrganizerProfileDocument }> {
   const user = await requireAuth();
 
-  if (user.role === USER_ROLES.ADMIN) {
+  if (isAdminRole(user.role)) {
     // Admin has universal oversight
     if (verifyInDb) {
       await connectToDatabase();
@@ -154,7 +191,7 @@ export function checkResourceOwnership(
   user: AuthenticatedUser,
   resourceOwnerId: string
 ): boolean {
-  if (user.role === USER_ROLES.ADMIN) {
+  if (isAdminRole(user.role)) {
     return true;
   }
   return user.id === resourceOwnerId;

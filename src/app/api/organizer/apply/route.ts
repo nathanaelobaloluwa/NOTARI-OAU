@@ -5,7 +5,7 @@ import { OrganizerApplication } from "@/models/OrganizerApplication";
 import { OrganizerProfile } from "@/models/OrganizerProfile";
 import { organizerApplicationSchema } from "@/validators/organizer";
 import { APPLICATION_STATUS } from "@/constants/organizer";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { notificationService } from "@/services/notification.service";
 
 /**
@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (session.user.role === USER_ROLES.ADMIN) {
+    if (isAdminRole(session.user.role)) {
       return NextResponse.json(
         { success: false, message: "Administrators cannot submit organizer applications." },
         { status: 400 }

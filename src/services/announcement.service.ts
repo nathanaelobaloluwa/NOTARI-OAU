@@ -8,7 +8,7 @@ import {
 import { User } from "@/models/User";
 import { Event } from "@/models/Event";
 import { Ticket } from "@/models/Ticket";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, isAdminRole } from "@/constants/roles";
 import { buildFacultyQueryRegex } from "@/constants/oau";
 import { notificationService } from "./notification.service";
 import { reminderService } from "./reminder.service";
@@ -40,7 +40,7 @@ export class AnnouncementService {
   ): Promise<{ success: boolean; status: number; message: string; announcement?: IAnnouncementDocument }> {
     await connectToDatabase();
 
-    const isSuperOrAdmin = user.role === USER_ROLES.ADMIN;
+    const isSuperOrAdmin = isAdminRole(user.role);
     const isOrganizer = user.role === USER_ROLES.ORGANIZER || (user as { isOrganizer?: boolean }).isOrganizer;
 
     if (!isSuperOrAdmin && !isOrganizer) {

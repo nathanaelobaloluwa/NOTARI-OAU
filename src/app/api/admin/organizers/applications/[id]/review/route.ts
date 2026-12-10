@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
+import { isActiveAdminInDb } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { OrganizerApplication } from "@/models/OrganizerApplication";
 import { OrganizerProfile } from "@/models/OrganizerProfile";
 import { User } from "@/models/User";
 import { applicationReviewSchema } from "@/validators/organizer";
-import { USER_ROLES, ORGANIZER_STATUS } from "@/constants/roles";
+import { USER_ROLES, ORGANIZER_STATUS, isAdminRole } from "@/constants/roles";
 import { APPLICATION_STATUS } from "@/constants/organizer";
 import { notificationService } from "@/services/notification.service";
 import mongoose from "mongoose";
@@ -24,7 +25,7 @@ export async function POST(
       return NextResponse.json({ success: false, message: "Unauthorized." }, { status: 401 });
     }
 
-    if (session.user.role !== USER_ROLES.ADMIN) {
+    if (!isAdminRole(session.user.role) || !(await isActiveAdminInDb(session.user.id))) {
       return NextResponse.json(
         { success: false, message: "Forbidden: Superadmin credentials required." },
         { status: 403 }

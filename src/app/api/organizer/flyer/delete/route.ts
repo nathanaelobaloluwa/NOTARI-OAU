@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminRole } from "@/constants/roles";
 import mongoose from "mongoose";
 import { requireApprovedOrganizer } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
@@ -57,7 +58,7 @@ export async function DELETE(req: NextRequest) {
         linkedEvent.organizerId.toString() === user.id ||
         Boolean(user.organizerProfile && linkedEvent.organizerId.toString() === user.organizerProfile._id.toString());
 
-      if (user.role !== "admin" && !isOwner) {
+      if (!isAdminRole(user.role) && !isOwner) {
         return NextResponse.json(
           {
             success: false,
@@ -78,7 +79,7 @@ export async function DELETE(req: NextRequest) {
         }
         await linkedEvent.save();
       }
-    } else if (user.role !== "admin") {
+    } else if (!isAdminRole(user.role)) {
       // 3. Unattached asset: verify the organizer uploaded it
       const isUserAsset =
         trimmedUrl.includes(`org_${user.id}_`) ||

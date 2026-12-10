@@ -1,28 +1,34 @@
 /**
- * NOTARI 2.0 — Legacy Direct-Login E2E Test
+ * NOTARI 2.0 — Direct Login E2E Test (No OTP Challenge)
  *
- * Exercises the real `/api/auth/login-challenge` route handler (not a reimplementation)
- * against a live MongoDB connection to verify:
+ * Exercises `authenticateWithPassword` from `@/lib/auth/auth` directly — the exact
+ * function the Credentials provider's authorize() calls — against a live MongoDB
+ * connection to verify:
  *  - Legacy accounts (created before EMAIL_VERIFICATION_CUTOFF) for every role sign in
- *    immediately: no registration verification screen, no login OTP challenge.
- *  - Newly registered (post-cutoff) accounts still require registration email verification
- *    and never receive a directLogin bypass.
- *  - Incorrect passwords are rejected for legacy accounts.
- *  - Suspended legacy accounts remain blocked despite the OTP exemption.
+ *    immediately: no registration verification, no login OTP challenge whatsoever.
+ *  - A newly registered account that has completed registration email verification
+ *    also logs in directly with email + password (no login OTP).
+ *  - A newly registered, still-unverified account is rejected with EmailNotVerifiedError
+ *    (never silently authenticated, never OTP-challenged on login).
+ *  - Incorrect passwords are rejected.
+ *  - Suspended accounts remain blocked despite the OTP exemption.
  */
 
 import fs from "fs";
 import path from "path";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
-import { NextRequest } from "next/server";
 import { User } from "../models/User";
 import { Otp } from "../models/Otp";
 import { USER_ROLES } from "../constants/roles";
 import { EMAIL_VERIFICATION_CUTOFF } from "../lib/auth/legacy-verification";
 import { setEmailMockHandler } from "../lib/email/client";
-import { verifyChallengeToken } from "../lib/auth/challenge-token";
-import { POST as loginChallenge } from "../app/api/auth/login-challenge/route";
+import {
+  authenticateWithPassword,
+  EmailNotVerifiedError,
+  AccountSuspendedError,
+} from "../lib/auth/auth";
+import { CredentialsSignin } from "next-auth";
 
 function loadLocalEnv() {
   const envPath = path.resolve(process.cwd(), ".env.local");
@@ -50,7 +56,7 @@ loadLocalEnv();
 
 const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
 const TEST_PASSWORD = "ValidPassword2026!";
-const TEST_PREFIX = "test_e2e_legacylogin_";
+const TEST_PREFIX = "test_e2e_directlogin_";
 
 let passed = 0;
 let failed = 0;
@@ -65,23 +71,14 @@ function assert(condition: unknown, testName: string, detail?: string) {
   }
 }
 
-function callLoginChallenge(email: string, password: string) {
-  const req = new NextRequest("http://localhost/api/auth/login-challenge", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  return loginChallenge(req);
-}
-
 async function insertRawUser(doc: Record<string, unknown>) {
   const result = await User.collection.insertOne(doc as never);
-  return User.findById(result.insertedId).select("+password");
+  return result.insertedId;
 }
 
-async function runLegacyDirectLoginTests() {
+async function runDirectLoginTests() {
   console.log("\n================================================================================");
-  console.log("🔍 NOTARI 2.0: LEGACY DIRECT-LOGIN E2E TEST (/api/auth/login-challenge)");
+  console.log("🔍 NOTARI 2.0: DIRECT LOGIN E2E TEST (authenticateWithPassword, no OTP)");
   console.log("================================================================================\n");
 
   let isConnected = false;
@@ -130,33 +127,45 @@ async function runLegacyDirectLoginTests() {
         ...fixture.extra,
       });
 
-      const res = await callLoginChallenge(fixture.email, TEST_PASSWORD);
-      const data = await res.json();
-
-      assert(res.status === 200 && data.success === true, `${fixture.label}: login-challenge returns success`);
-      assert(data.directLogin === true && typeof data.directLoginToken === "string", `${fixture.label}: directLogin bypass returned (no OTP)`);
-      assert(data.requireOtp === undefined, `${fixture.label}: requireOtp NOT present in response`);
-      assert(data.requireVerification === undefined, `${fixture.label}: requireVerification NOT present in response`);
-      assert(data.role === fixture.role, `${fixture.label}: correct role returned for dashboard redirect`);
-
-      const tokenCheck = verifyChallengeToken(data.directLoginToken || "");
-      assert(tokenCheck.valid && tokenCheck.email === fixture.email, `${fixture.label}: directLoginToken is a valid signed token for this account`);
+      const sessionUser = await authenticateWithPassword(fixture.email, TEST_PASSWORD);
+      assert(sessionUser !== null && sessionUser.role === fixture.role, `${fixture.label}: direct login succeeds with correct role`);
 
       const refreshed = await User.findOne({ email: fixture.email });
       assert(refreshed?.isVerified === true, `${fixture.label}: isVerified auto-set true in DB (grandfathered)`);
 
       const loginOtpIssued = await Otp.findOne({ email: fixture.email, purpose: "login" });
-      assert(loginOtpIssued === null, `${fixture.label}: no login OTP record was created`);
+      assert(loginOtpIssued === null, `${fixture.label}: no login OTP record was ever created`);
     }
 
-    console.log("\n--- 2. Newly Registered (Post-Cutoff) Account: Verification Still Enforced ---");
+    console.log("\n--- 2. Newly Registered + Already-Verified Account: Direct Login (No OTP) ---");
+
+    const verifiedNewEmail = `${TEST_PREFIX}verifiednew@oauife.edu.ng`;
+    await insertRawUser({
+      name: "Verified New Student",
+      email: verifiedNewEmail,
+      password: hashedPassword,
+      role: USER_ROLES.STUDENT,
+      isVerified: true, // completed registration email verification previously
+      emailVerifiedAt: postCutoffDate,
+      status: "active",
+      createdAt: postCutoffDate,
+      updatedAt: postCutoffDate,
+    });
+
+    const verifiedSessionUser = await authenticateWithPassword(verifiedNewEmail, TEST_PASSWORD);
+    assert(verifiedSessionUser !== null && verifiedSessionUser.role === USER_ROLES.STUDENT, "Verified post-cutoff account: direct login succeeds (no OTP)");
+
+    const verifiedLoginOtp = await Otp.findOne({ email: verifiedNewEmail, purpose: "login" });
+    assert(verifiedLoginOtp === null, "Verified post-cutoff account: no login OTP record was ever created");
+
+    console.log("\n--- 3. Newly Registered, Unverified Account: Rejected (Registration Verification Required) ---");
 
     setEmailMockHandler(async () => ({ success: true, id: "mock_ok", provider: "mock" }));
 
-    const newEmail = `${TEST_PREFIX}newstudent@oauife.edu.ng`;
+    const unverifiedNewEmail = `${TEST_PREFIX}unverifiednew@oauife.edu.ng`;
     await insertRawUser({
-      name: "New Student",
-      email: newEmail,
+      name: "Unverified New Student",
+      email: unverifiedNewEmail,
       password: hashedPassword,
       role: USER_ROLES.STUDENT,
       isVerified: false,
@@ -165,25 +174,35 @@ async function runLegacyDirectLoginTests() {
       updatedAt: postCutoffDate,
     });
 
-    const newRes = await callLoginChallenge(newEmail, TEST_PASSWORD);
-    const newData = await newRes.json();
+    let unverifiedError: unknown = null;
+    try {
+      await authenticateWithPassword(unverifiedNewEmail, TEST_PASSWORD);
+    } catch (err) {
+      unverifiedError = err;
+    }
+    assert(unverifiedError instanceof EmailNotVerifiedError, "Unverified new account: login rejected with EmailNotVerifiedError");
 
-    assert(newRes.status === 403 && newData.success === false, "New account: login-challenge rejects with 403");
-    assert(newData.requireVerification === true, "New account: requireVerification flag returned");
-    assert(newData.directLogin === undefined, "New account: directLogin bypass NEVER returned");
+    const stillUnverified = await User.findOne({ email: unverifiedNewEmail });
+    assert(stillUnverified?.isVerified === false, "Unverified new account: isVerified remains false (never silently authenticated)");
 
-    const stillUnverified = await User.findOne({ email: newEmail });
-    assert(stillUnverified?.isVerified === false, "New account: isVerified remains false (not auto-verified)");
+    const freshRegOtp = await Otp.findOne({ email: unverifiedNewEmail, purpose: "registration" });
+    assert(freshRegOtp !== null, "Unverified new account: a fresh registration verification code was issued");
 
     setEmailMockHandler(null);
 
-    console.log("\n--- 3. Security Guardrails Preserved ---");
+    console.log("\n--- 4. Security Guardrails Preserved ---");
 
     const studentEmail = `${TEST_PREFIX}student@oauife.edu.ng`;
-    const wrongPassRes = await callLoginChallenge(studentEmail, "TotallyWrongPassword!");
-    const wrongPassData = await wrongPassRes.json();
-    assert(wrongPassRes.status === 401 && wrongPassData.success === false, "Legacy account: incorrect password rejected (401)");
-    assert(wrongPassData.directLogin === undefined, "Incorrect password: no directLogin bypass granted");
+    let wrongPassError: unknown = null;
+    try {
+      await authenticateWithPassword(studentEmail, "TotallyWrongPassword!");
+    } catch (err) {
+      wrongPassError = err;
+    }
+    assert(
+      wrongPassError instanceof CredentialsSignin && !(wrongPassError instanceof EmailNotVerifiedError) && !(wrongPassError instanceof AccountSuspendedError),
+      "Legacy account: incorrect password rejected with generic CredentialsSignin"
+    );
 
     const suspendedEmail = `${TEST_PREFIX}suspended@oauife.edu.ng`;
     await insertRawUser({
@@ -197,25 +216,28 @@ async function runLegacyDirectLoginTests() {
       updatedAt: preCutoffDate,
     });
 
-    const suspendedRes = await callLoginChallenge(suspendedEmail, TEST_PASSWORD);
-    const suspendedData = await suspendedRes.json();
-    assert(suspendedRes.status === 403 && suspendedData.success === false, "Suspended legacy account: blocked despite OTP exemption");
-    assert(suspendedData.directLogin === undefined, "Suspended account: no directLogin bypass granted");
+    let suspendedError: unknown = null;
+    try {
+      await authenticateWithPassword(suspendedEmail, TEST_PASSWORD);
+    } catch (err) {
+      suspendedError = err;
+    }
+    assert(suspendedError instanceof AccountSuspendedError, "Suspended legacy account: blocked with AccountSuspendedError despite OTP exemption");
 
-    console.log("\n--- 4. Cleanup ---");
+    console.log("\n--- 5. Cleanup ---");
     const deleteResult = await User.deleteMany({ email: { $regex: `^${TEST_PREFIX}` } });
     await Otp.deleteMany({ email: { $regex: `^${TEST_PREFIX}` } });
     assert(deleteResult.deletedCount > 0, `Cleaned up ${deleteResult.deletedCount} isolated test records`);
 
     console.log("\n================================================================================");
-    console.log(`📊 LEGACY DIRECT-LOGIN E2E RESULTS: ${passed} PASSED, ${failed} FAILED`);
+    console.log(`📊 DIRECT LOGIN E2E RESULTS: ${passed} PASSED, ${failed} FAILED`);
     console.log("================================================================================\n");
 
     if (failed > 0) {
       process.exitCode = 1;
     }
   } catch (error) {
-    console.error("❌ Legacy direct-login E2E test crashed:", error);
+    console.error("❌ Direct login E2E test crashed:", error);
     process.exitCode = 1;
   } finally {
     setEmailMockHandler(null);
@@ -226,4 +248,4 @@ async function runLegacyDirectLoginTests() {
   }
 }
 
-runLegacyDirectLoginTests();
+runDirectLoginTests();

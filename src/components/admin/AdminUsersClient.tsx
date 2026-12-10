@@ -14,7 +14,7 @@ import {
   RefreshCw,
   AlertCircle,
 } from "lucide-react";
-import { USER_ROLES, ROLE_LABELS, UserRole } from "@/constants/roles";
+import { USER_ROLES, ROLE_LABELS, UserRole, isAdminRole } from "@/constants/roles";
 import { UserAvatar } from "@/components/shared/user-avatar";
 
 interface UserItem {
@@ -181,10 +181,11 @@ export function AdminUsersClient() {
               onChange={(e) => setRoleFilter(e.target.value)}
               className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-xs text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-notari-primary/20"
             >
-              <option value="all">All Roles (Student, Organizer, Admin)</option>
+              <option value="all">All Roles</option>
               <option value={USER_ROLES.STUDENT}>Students</option>
               <option value={USER_ROLES.ORGANIZER}>Organizers</option>
-              <option value={USER_ROLES.ADMIN}>Super Administrators</option>
+              <option value={USER_ROLES.ADMIN}>Administrators</option>
+              <option value={USER_ROLES.SUPERADMIN}>Super Administrators</option>
             </select>
           </div>
 
@@ -243,7 +244,7 @@ export function AdminUsersClient() {
                             src={u.image || u.profilePhotoUrl}
                             name={u.name}
                             size="sm"
-                            variant={u.role === USER_ROLES.ADMIN ? "admin" : u.role === USER_ROLES.ORGANIZER ? "organizer" : "student"}
+                            variant={isAdminRole(u.role) ? "admin" : u.role === USER_ROLES.ORGANIZER ? "organizer" : "student"}
                           />
                           <div className="min-w-0">
                             <div className="font-bold text-[#101C3A]">{u.name}</div>
@@ -262,7 +263,7 @@ export function AdminUsersClient() {
                       </td>
                       <td className="py-3.5">
                         <Badge
-                          variant={u.role === USER_ROLES.ADMIN ? "default" : u.role === USER_ROLES.ORGANIZER ? "secondary" : "outline"}
+                          variant={isAdminRole(u.role) ? "default" : u.role === USER_ROLES.ORGANIZER ? "secondary" : "outline"}
                           className="text-[11px] font-semibold"
                         >
                           {ROLE_LABELS[u.role] || u.role}
@@ -277,6 +278,11 @@ export function AdminUsersClient() {
                         </Badge>
                       </td>
                       <td className="py-3.5 text-right space-x-1.5">
+                        {/* Superadmin accounts are managed only via offline provisioning tooling */}
+                        {u.role === USER_ROLES.SUPERADMIN ? (
+                          <span className="text-[11px] text-slate-400 italic">Managed via provisioning</span>
+                        ) : (
+                        <>
                         {/* Toggle Suspend / Reactivate */}
                         <Button
                           size="sm"
@@ -320,6 +326,8 @@ export function AdminUsersClient() {
                           >
                             Revert to Student
                           </Button>
+                        )}
+                        </>
                         )}
                       </td>
                     </tr>

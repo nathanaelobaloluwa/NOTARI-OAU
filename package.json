@@ -9,6 +9,7 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "db:seed": "tsx src/scripts/seed.ts",
+    "provision:account": "tsx src/scripts/provision-account.ts",
     "test:foundation": "tsx src/scripts/test-foundation.ts",
     "test:e2e": "tsx src/scripts/test-e2e-auth.ts",
     "test:e2e:legacy-login": "tsx src/scripts/test-legacy-direct-login.ts",

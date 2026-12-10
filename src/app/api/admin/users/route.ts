@@ -1,19 +1,41 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth/auth";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
-import { USER_ROLES } from "@/constants/roles";
+import { USER_ROLES, UserRole } from "@/constants/roles";
+import { requireSuperadmin, AuthorizationError, ForbiddenError } from "@/lib/auth/rbac";
+
+/**
+ * Roles a Superadmin may assign through this API. `superadmin` is deliberately
+ * excluded: Superadmin accounts can only be created with the offline
+ * provisioning script (npm run provision:account), never over HTTP.
+ */
+const ASSIGNABLE_ROLES: readonly UserRole[] = [
+  USER_ROLES.STUDENT,
+  USER_ROLES.ORGANIZER,
+  USER_ROLES.ADMIN,
+];
+
+function authFailure(error: unknown) {
+  if (error instanceof AuthorizationError) {
+    return NextResponse.json({ success: false, message: error.message }, { status: 401 });
+  }
+  if (error instanceof ForbiddenError) {
+    return NextResponse.json(
+      { success: false, message: "Forbidden. Superadmin access required." },
+      { status: 403 }
+    );
+  }
+  return null;
+}
 
 export async function GET(req: NextRequest) {
   try {
-    const session = await auth();
-    const role = (session?.user as { role?: string })?.role;
-
-    if (!session?.user || role !== USER_ROLES.ADMIN) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized. Superadmin access required." },
-        { status: 403 }
-      );
+    try {
+      await requireSuperadmin();
+    } catch (error) {
+      const res = authFailure(error);
+      if (res) return res;
+      throw error;
     }
 
     await connectToDatabase();
@@ -79,15 +101,13 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const session = await auth();
-    const currentUserId = session?.user?.id;
-    const currentRole = (session?.user as { role?: string })?.role;
-
-    if (!session?.user || currentRole !== USER_ROLES.ADMIN) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized. Superadmin access required." },
-        { status: 403 }
-      );
+    let currentUserId: string;
+    try {
+      currentUserId = (await requireSuperadmin()).id;
+    } catch (error) {
+      const res = authFailure(error);
+      if (res) return res;
+      throw error;
     }
 
     const body = await req.json().catch(() => ({}));
@@ -118,10 +138,21 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    // Superadmin accounts are managed only via offline provisioning tooling.
+    if (targetUser.role === USER_ROLES.SUPERADMIN) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Superadmin accounts cannot be modified from the console.",
+        },
+        { status: 403 }
+      );
+    }
+
     if (role !== undefined) {
-      if (!Object.values(USER_ROLES).includes(role)) {
+      if (!ASSIGNABLE_ROLES.includes(role)) {
         return NextResponse.json(
-          { success: false, message: `Invalid role. Must be one of: ${Object.values(USER_ROLES).join(", ")}` },
+          { success: false, message: `Invalid role. Must be one of: ${ASSIGNABLE_ROLES.join(", ")}` },
           { status: 400 }
         );
       }

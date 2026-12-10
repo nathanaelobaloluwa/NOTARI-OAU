@@ -27,8 +27,10 @@ import {
   Search,
   ChevronDown,
   X,
+  ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { USER_ROLES, ROLE_LABELS, isSuperadminOnlyPath, isSuperadminRole } from "@/constants/roles";
 
 const pendingApprovalsCount = MOCK_PENDING_APPROVALS.length;
 
@@ -51,6 +53,28 @@ export const ADMIN_PORTAL_NAV = [
   { name: "Email Deliveries", href: "/admin/email-deliveries", icon: Mail },
   { name: "Settings", href: "/admin/settings", icon: Settings },
 ];
+
+const SUPERADMIN_CONSOLE_NAV_ITEM = {
+  name: "Superadmin Console",
+  href: "/superadmin",
+  icon: ShieldCheck,
+  badge: undefined as string | undefined,
+};
+
+/**
+ * Navigation visible to the current role. Superadmin-only areas are hidden from
+ * Admins here for clarity; access is enforced by middleware and the APIs.
+ */
+function navForRole(role: string | undefined) {
+  if (isSuperadminRole(role)) {
+    return [SUPERADMIN_CONSOLE_NAV_ITEM, ...ADMIN_PORTAL_NAV];
+  }
+  return ADMIN_PORTAL_NAV.filter((item) => !isSuperadminOnlyPath(item.href));
+}
+
+function isNavItemActive(href: string, pathname: string) {
+  return href === "/admin" || href === "/superadmin" ? pathname === href : pathname.startsWith(href);
+}
 
 export function AdminPortalShell({
   children,
@@ -81,6 +105,11 @@ export function AdminPortalShell({
   }, []);
 
   const adminName = session?.user?.name || "Admin";
+  const sessionRole = (session?.user as { role?: string } | undefined)?.role;
+  const isSuperadmin = isSuperadminRole(sessionRole);
+  const roleLabel = isSuperadmin ? ROLE_LABELS[USER_ROLES.SUPERADMIN] : ROLE_LABELS[USER_ROLES.ADMIN];
+  const signOutTarget = isSuperadmin ? "/login/superadmin" : "/login/admin";
+  const navItems = navForRole(sessionRole);
 
   return (
     <div className="min-h-screen bg-notari-bg flex">
@@ -94,11 +123,8 @@ export function AdminPortalShell({
 
           {/* Navigation Links */}
           <nav className="space-y-1">
-            {ADMIN_PORTAL_NAV.map((item) => {
-              const isActive =
-                item.href === "/admin"
-                  ? pathname === "/admin"
-                  : pathname.startsWith(item.href);
+            {navItems.map((item) => {
+              const isActive = isNavItemActive(item.href, pathname);
               const Icon = item.icon;
 
               return (
@@ -140,7 +166,7 @@ export function AdminPortalShell({
               />
               <div className="flex flex-col min-w-0">
                 <span className="text-xs font-bold text-white truncate">{adminName}</span>
-                <span className="text-[10px] text-slate-400 truncate">Super Administrator</span>
+                <span className="text-[10px] text-slate-400 truncate">{roleLabel}</span>
               </div>
             </div>
             <ChevronDown className="w-4 h-4 text-slate-400" />
@@ -148,7 +174,7 @@ export function AdminPortalShell({
 
           <button
             type="button"
-            onClick={() => signOut({ callbackUrl: "/login" })}
+            onClick={() => signOut({ callbackUrl: signOutTarget })}
             className="flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors w-full text-left cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
@@ -185,7 +211,7 @@ export function AdminPortalShell({
                 id: session?.user?.id,
                 name: adminName,
                 email: session?.user?.email,
-                role: "admin",
+                role: sessionRole || USER_ROLES.ADMIN,
                 isOrganizer: false,
                 image: liveAvatar || session?.user?.image,
               }}
@@ -221,11 +247,8 @@ export function AdminPortalShell({
               </div>
 
               <nav className="flex-1 overflow-y-auto py-4 space-y-1">
-                {ADMIN_PORTAL_NAV.map((item) => {
-                  const isActive =
-                    item.href === "/admin"
-                      ? pathname === "/admin"
-                      : pathname.startsWith(item.href);
+                {navItems.map((item) => {
+                  const isActive = isNavItemActive(item.href, pathname);
                   const Icon = item.icon;
 
                   return (
@@ -257,7 +280,7 @@ export function AdminPortalShell({
               <div className="pt-4 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => signOut({ callbackUrl: "/login" })}
+                  onClick={() => signOut({ callbackUrl: signOutTarget })}
                   className="flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-medium text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-colors w-full text-left"
                 >
                   <LogOut className="w-4 h-4" />

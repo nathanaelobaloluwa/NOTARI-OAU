@@ -13,9 +13,14 @@ export const dynamic = "force-dynamic";
 
 /**
  * POST /api/auth/login-challenge
- * Step 1 of two-factor authentication:
- * Validates credentials against MongoDB, guards suspended and unverified accounts,
- * generates and emails a 6-digit login OTP, and returns a signed challengeToken.
+ * Validates credentials against MongoDB, then branches on server-trusted account history:
+ *  - Legacy accounts (created before EMAIL_VERIFICATION_CUTOFF, per the immutable `createdAt`
+ *    record in MongoDB) are exempt from both the initial registration email verification AND
+ *    the newer login OTP challenge. They complete authentication immediately.
+ *  - Accounts created on/after the cutoff must complete registration email verification once,
+ *    then pass the standard 6-digit login OTP challenge on every sign-in.
+ * The legacy/new distinction is never taken from the request body or frontend state — it is
+ * derived solely from each user's stored `createdAt` timestamp.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -66,15 +71,28 @@ export async function POST(req: NextRequest) {
     const ipAddress = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
     const userAgent = req.headers.get("user-agent") || "unknown";
 
-    // 1. Legacy accounts (created before email verification cutoff): grandfather the
-    // initial registration email-verification requirement only. These accounts still
-    // proceed through the standard login OTP challenge below like any other account.
-    if (!user.isVerified && isPreVerificationLegacyAccount(user)) {
-      user.isVerified = true;
-      await user.save();
+    // 1. Legacy accounts (created before the email verification cutoff, per trusted DB
+    // createdAt): complete authentication immediately. No registration verification
+    // screen, no login OTP challenge — this account predates both requirements.
+    if (isPreVerificationLegacyAccount(user)) {
+      if (!user.isVerified) {
+        user.isVerified = true;
+        await user.save();
+      }
+
+      const directLoginToken = createChallengeToken(user._id.toString(), normalizedEmail);
+
+      return NextResponse.json({
+        success: true,
+        directLogin: true,
+        directLoginToken,
+        email: normalizedEmail,
+        role: user.role,
+        message: "Credentials verified. Signing you in...",
+      });
     }
 
-    // 2. Newly registered accounts: enforce initial registration email verification
+    // 2. Newly registered accounts (post-cutoff): enforce initial registration email verification
     if (!isAccountEmailVerifiedOrLegacy(user)) {
       const regOtpResult = await OtpService.createAndSendOtp({
         userId: user._id,

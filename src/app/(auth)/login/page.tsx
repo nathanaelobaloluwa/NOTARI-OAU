@@ -111,7 +111,43 @@ function LoginForm() {
         return;
       }
 
-      // Transition to Step 2: OTP Verification
+      // Legacy account direct login: authenticate immediately without the OTP verification challenge
+      if (data.directLogin && data.directLoginToken) {
+        const authRes = await signIn("credentials", {
+          email: normalizedEmail,
+          autoLoginToken: data.directLoginToken,
+          redirect: false,
+        });
+
+        if (!authRes || authRes.error) {
+          const authErr = "Unable to complete sign-in. Please verify your credentials and try again.";
+          setErrorMessage(authErr);
+          toast.error("Sign-in failed", { description: authErr });
+          setIsLoading(false);
+          return;
+        }
+
+        toast.success("Welcome back!", {
+          description: "Signed in to your NOTARI portal.",
+        });
+
+        const session = await getSession();
+        const role = (session?.user as { role?: string })?.role || data.role;
+
+        if (callbackUrl && !callbackUrl.startsWith("/login")) {
+          router.push(callbackUrl);
+        } else if (role === "admin") {
+          router.push("/admin");
+        } else if (role === "organizer") {
+          router.push("/organizer");
+        } else {
+          router.push("/student");
+        }
+        router.refresh();
+        return;
+      }
+
+      // Transition to Step 2: OTP Verification (for post-cutoff accounts)
       setChallengeToken(data.challengeToken);
       setMaskedEmail(data.email || normalizedEmail);
       setCooldown(data.cooldownRemaining ?? 60);

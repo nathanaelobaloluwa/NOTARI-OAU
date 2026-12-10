@@ -1,11 +1,30 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { authConfig } from "./auth.config";
 import { connectToDatabase } from "@/lib/database/mongoose";
-import { User } from "@/models/User";
+import { User, IUserDocument } from "@/models/User";
 import { OtpService } from "@/lib/auth/otp-service";
 import { verifyChallengeToken } from "@/lib/auth/challenge-token";
+import {
+  isAccountEmailVerifiedOrLegacy,
+  isPreVerificationLegacyAccount,
+} from "@/lib/auth/legacy-verification";
+
+/**
+ * Thrown when credentials are valid but the account's registration email has not
+ * been verified yet (and the account is not a pre-cutoff legacy account). The
+ * `code` surfaces through NextAuth's client-side `signIn()` result so the login
+ * page can redirect to /verify-email without a second server round trip.
+ */
+export class EmailNotVerifiedError extends CredentialsSignin {
+  code = "EmailNotVerified";
+}
+
+/** Thrown when credentials are valid but the account has been suspended. */
+export class AccountSuspendedError extends CredentialsSignin {
+  code = "AccountSuspended";
+}
 
 function parseDevice(userAgent: string): string {
   if (!userAgent || userAgent === "unknown") return "Web Browser";
@@ -21,6 +40,97 @@ function parseDevice(userAgent: string): string {
   return "Desktop Browser";
 }
 
+type MinimalRequest = { headers?: { get?: (k: string) => string | null } } | undefined;
+
+/**
+ * Records a login activity entry (audit trail) and returns the session user
+ * payload expected by the jwt() callback.
+ */
+async function recordLoginAndBuildSessionUser(user: IUserDocument, req: MinimalRequest) {
+  const userAgent = req?.headers?.get?.("user-agent") || "unknown";
+  const ipAddress = req?.headers?.get?.("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const device = parseDevice(userAgent);
+
+  user.lastLoginAt = new Date();
+  user.recentLogins = user.recentLogins || [];
+  user.recentLogins.unshift({
+    timestamp: new Date(),
+    ipAddress,
+    userAgent: userAgent.slice(0, 200),
+    device,
+  });
+  user.recentLogins = user.recentLogins.slice(0, 10);
+  await user.save();
+
+  const rawImg = user.image || user.profilePhotoUrl;
+  const servedImage =
+    rawImg && !rawImg.startsWith("data:")
+      ? rawImg
+      : rawImg
+        ? `/api/user/profile-photo?userId=${user._id.toString()}`
+        : undefined;
+
+  return {
+    id: user._id.toString(),
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    isOrganizer: Boolean(user.isOrganizer || user.role === "organizer"),
+    image: servedImage,
+  };
+}
+
+/**
+ * Core normal-login logic: email + password only, no OTP challenge. Legacy
+ * (pre-cutoff) accounts and already-verified accounts authenticate in one step.
+ * Exported directly so it can be exercised in tests without going through a
+ * fake HTTP request — this is the exact function the Credentials provider calls.
+ */
+export async function authenticateWithPassword(
+  email: string,
+  password: string,
+  req?: MinimalRequest
+) {
+  const normalizedEmail = email.toLowerCase().trim();
+  await connectToDatabase();
+
+  const user = await User.findOne({ email: normalizedEmail }).select("+password");
+  if (!user || !user.password) {
+    throw new CredentialsSignin();
+  }
+
+  if (user.status === "suspended") {
+    throw new AccountSuspendedError();
+  }
+
+  const isPasswordValid = await bcrypt.compare(password, user.password);
+  if (!isPasswordValid) {
+    throw new CredentialsSignin();
+  }
+
+  // Legacy accounts (created before the email verification cutoff) are
+  // grandfathered from the initial registration verification requirement.
+  if (!user.isVerified && isPreVerificationLegacyAccount(user)) {
+    user.isVerified = true;
+  }
+
+  if (!isAccountEmailVerifiedOrLegacy(user)) {
+    try {
+      await OtpService.createAndSendOtp({
+        userId: user._id,
+        email: normalizedEmail,
+        name: user.name,
+        purpose: "registration",
+      });
+    } catch (err) {
+      console.error("❌ Failed to dispatch registration verification code:", err);
+    }
+    throw new EmailNotVerifiedError();
+  }
+
+  return recordLoginAndBuildSessionUser(user, req);
+}
+
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
   providers: [
@@ -29,8 +139,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       credentials: {
         email: { label: "Email", type: "email" },
         password: { label: "Password", type: "password" },
-        challengeToken: { label: "Challenge Token", type: "text" },
-        otpCode: { label: "OTP Code", type: "text" },
         autoLoginToken: { label: "Auto Login Token", type: "text" },
       },
       async authorize(credentials, req) {
@@ -40,195 +148,35 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const autoLoginToken = credentials.autoLoginToken
           ? String(credentials.autoLoginToken).trim()
           : undefined;
-        const otpCode = credentials.otpCode ? String(credentials.otpCode).trim() : undefined;
-        const challengeToken = credentials.challengeToken
-          ? String(credentials.challengeToken).trim()
-          : undefined;
         const password = credentials.password ? String(credentials.password) : undefined;
 
-        try {
-          await connectToDatabase();
+        await connectToDatabase();
 
-          // 0. Direct auto-login upon verified registration OTP
-          if (autoLoginToken) {
-            const tokenCheck = verifyChallengeToken(autoLoginToken);
-            if (!tokenCheck.valid || !tokenCheck.email) {
-              console.warn("🔒 Auto-login token invalid or expired during authorize.");
-              return null;
-            }
-
-            const targetEmail = tokenCheck.email.toLowerCase().trim();
-            const user = await User.findOne({ email: targetEmail });
-            if (!user || user.status === "suspended" || !user.isVerified) {
-              console.warn(`🔒 Auto-login rejected for ${targetEmail}: account suspended or unverified.`);
-              return null;
-            }
-
-            // Record login activity
-            const userAgent =
-              (req as { headers?: { get?: (k: string) => string | null } })?.headers?.get?.(
-                "user-agent"
-              ) || "unknown";
-            const ipAddress =
-              (req as { headers?: { get?: (k: string) => string | null } })?.headers
-                ?.get?.("x-forwarded-for")
-                ?.split(",")[0]
-                ?.trim() || "unknown";
-            const device = parseDevice(userAgent);
-
-            user.lastLoginAt = new Date();
-            user.recentLogins = user.recentLogins || [];
-            user.recentLogins.unshift({
-              timestamp: new Date(),
-              ipAddress,
-              userAgent: userAgent.slice(0, 200),
-              device,
-            });
-            user.recentLogins = user.recentLogins.slice(0, 10);
-            await user.save();
-
-            const rawImg = user.image || user.profilePhotoUrl;
-            const servedImage =
-              rawImg && !rawImg.startsWith("data:")
-                ? rawImg
-                : rawImg
-                ? `/api/user/profile-photo?userId=${user._id.toString()}`
-                : undefined;
-
-            return {
-              id: user._id.toString(),
-              name: user.name,
-              email: user.email,
-              role: user.role,
-              isOrganizer: Boolean(user.isOrganizer || user.role === "organizer"),
-              image: servedImage,
-            };
+        // 0. Direct auto-login immediately after a successful registration email
+        // verification (frictionless onboarding — distinct from normal login).
+        if (autoLoginToken) {
+          const tokenCheck = verifyChallengeToken(autoLoginToken);
+          if (!tokenCheck.valid || !tokenCheck.email) {
+            console.warn("🔒 Auto-login token invalid or expired during authorize.");
+            return null;
           }
 
-          // 1. Two-Factor Authentication via OTP code + challengeToken
-          if (challengeToken && otpCode) {
-            const tokenCheck = verifyChallengeToken(challengeToken);
-            if (!tokenCheck.valid || !tokenCheck.email) {
-              console.warn("🔒 Challenge token invalid or expired during authorize.");
-              return null;
-            }
-
-            const targetEmail = tokenCheck.email.toLowerCase().trim();
-            if (email && email !== targetEmail) {
-              console.warn("🔒 Email mismatch between challenge token and credentials.");
-              return null;
-            }
-
-            // Verify 6-digit OTP code with cryptographic timing-safe checks
-            const otpResult = await OtpService.verifyOtp({
-              email: targetEmail,
-              code: otpCode,
-              purpose: "login",
-            });
-
-            if (!otpResult.success) {
-              console.warn(`🔒 OTP verification failed for ${targetEmail}: ${otpResult.message}`);
-              return null;
-            }
-
-            const user = await User.findOne({ email: targetEmail });
-            if (!user || user.status === "suspended") {
-              return null;
-            }
-
-            // Record login activity
-            const userAgent = (req as { headers?: { get?: (k: string) => string | null } })?.headers?.get?.("user-agent") || "unknown";
-            const ipAddress =
-              (req as { headers?: { get?: (k: string) => string | null } })?.headers
-                ?.get?.("x-forwarded-for")
-                ?.split(",")[0]
-                ?.trim() || "unknown";
-            const device = parseDevice(userAgent);
-
-            user.lastLoginAt = new Date();
-            user.recentLogins = user.recentLogins || [];
-            user.recentLogins.unshift({
-              timestamp: new Date(),
-              ipAddress,
-              userAgent: userAgent.slice(0, 200),
-              device,
-            });
-            user.recentLogins = user.recentLogins.slice(0, 10);
-            await user.save();
-
-            const rawImg = user.image || user.profilePhotoUrl;
-            const servedImage =
-              rawImg && !rawImg.startsWith("data:")
-                ? rawImg
-                : rawImg
-                  ? `/api/user/profile-photo?userId=${user._id.toString()}`
-                  : undefined;
-
-            return {
-              id: user._id.toString(),
-              name: user.name,
-              email: user.email,
-              role: user.role,
-              isOrganizer: Boolean(user.isOrganizer || user.role === "organizer"),
-              image: servedImage,
-            };
+          const targetEmail = tokenCheck.email.toLowerCase().trim();
+          const user = await User.findOne({ email: targetEmail });
+          if (!user || user.status === "suspended" || !user.isVerified) {
+            console.warn(`🔒 Auto-login rejected for ${targetEmail}: account suspended or unverified.`);
+            return null;
           }
 
-          // 2. Direct password authentication fallback (for testing/scripts)
-          if (email && password) {
-            const user = await User.findOne({ email }).select("+password");
-            if (!user || !user.password || user.status === "suspended") {
-              return null;
-            }
-
-            const isPasswordValid = await bcrypt.compare(password, user.password);
-            if (!isPasswordValid) {
-              return null;
-            }
-
-            // Record login activity
-            const userAgent = (req as { headers?: { get?: (k: string) => string | null } })?.headers?.get?.("user-agent") || "unknown";
-            const ipAddress =
-              (req as { headers?: { get?: (k: string) => string | null } })?.headers
-                ?.get?.("x-forwarded-for")
-                ?.split(",")[0]
-                ?.trim() || "unknown";
-            const device = parseDevice(userAgent);
-
-            user.lastLoginAt = new Date();
-            user.recentLogins = user.recentLogins || [];
-            user.recentLogins.unshift({
-              timestamp: new Date(),
-              ipAddress,
-              userAgent: userAgent.slice(0, 200),
-              device,
-            });
-            user.recentLogins = user.recentLogins.slice(0, 10);
-            await user.save();
-
-            const rawImg = user.image || user.profilePhotoUrl;
-            const servedImage =
-              rawImg && !rawImg.startsWith("data:")
-                ? rawImg
-                : rawImg
-                  ? `/api/user/profile-photo?userId=${user._id.toString()}`
-                  : undefined;
-
-            return {
-              id: user._id.toString(),
-              name: user.name,
-              email: user.email,
-              role: user.role,
-              isOrganizer: Boolean(user.isOrganizer || user.role === "organizer"),
-              image: servedImage,
-            };
-          }
-
-          return null;
-        } catch (error) {
-          console.error("❌ Authentication authorization error:", error);
-          return null;
+          return recordLoginAndBuildSessionUser(user, req);
         }
+
+        // 1. Normal email + password login. No OTP challenge.
+        if (email && password) {
+          return authenticateWithPassword(email, password, req);
+        }
+
+        return null;
       },
     }),
   ],

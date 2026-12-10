@@ -1,0 +1,205 @@
+/**
+ * NOTARI 2.0 — Admin / Superadmin Provisioning & Role Enforcement Tests
+ *
+ * Runs against the MongoDB in MONGODB_URI (use a disposable local/test database —
+ * the script refuses non-local URIs). Exercises the real code paths:
+ *  - provisionPrivilegedAccount / verifyProvisionedAccount (src/lib/auth/provisioning.ts)
+ *  - authenticateWithPassword portal enforcement (src/lib/auth/auth.ts)
+ *  - middleware authorized() route matrix (src/lib/auth/auth.config.ts)
+ *
+ * Usage: MONGODB_URI=mongodb://127.0.0.1:27017/notari_test npx tsx src/scripts/test-privileged-provisioning.ts
+ */
+
+import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
+import { CredentialsSignin } from "next-auth";
+import { User } from "../models/User";
+import { USER_ROLES, LOGIN_PORTALS, LoginPortal } from "../constants/roles";
+import {
+  provisionPrivilegedAccount,
+  verifyProvisionedAccount,
+  validatePrivilegedPassword,
+} from "../lib/auth/provisioning";
+import {
+  authenticateWithPassword,
+  AccountSuspendedError,
+  WrongPortalError,
+  EmailNotVerifiedError,
+} from "../lib/auth/auth";
+import { authConfig } from "../lib/auth/auth.config";
+
+const PREFIX = "test_privprov_";
+const ADMIN_EMAIL = `${PREFIX}admin@notari-test.local`;
+const SUPER_EMAIL = `${PREFIX}super@notari-test.local`;
+const STUDENT_EMAIL = `${PREFIX}student@notari-test.local`;
+const ORGANIZER_EMAIL = `${PREFIX}organizer@notari-test.local`;
+// Test-only throwaway passwords for a disposable database.
+const ADMIN_PW = "Ife-Campus#Gate7Ledger";
+const SUPER_PW = "Obafemi!Owner9Console";
+const MEMBER_PW = "Member-Pass#2026xyz";
+
+let passed = 0;
+let failed = 0;
+function assert(cond: unknown, name: string, detail?: string) {
+  if (cond) {
+    console.log(`  ✅ PASS: ${name}`);
+    passed++;
+  } else {
+    console.error(`  ❌ FAIL: ${name}${detail ? ` — ${detail}` : ""}`);
+    failed++;
+  }
+}
+
+async function loginError(email: string, password: string, portal: LoginPortal): Promise<unknown> {
+  try {
+    await authenticateWithPassword(email, password, undefined, portal);
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+type AuthorizedFn = (params: unknown) => unknown;
+const authorized = authConfig.callbacks!.authorized as unknown as AuthorizedFn;
+
+function route(path: string, user: { role: string; isOrganizer?: boolean } | null) {
+  const result = authorized({
+    auth: user ? { user } : null,
+    request: { nextUrl: new URL(`http://notari.test${path}`) },
+  });
+  if (result instanceof Response) {
+    const location = new URL(result.headers.get("location") || "");
+    return `redirect:${location.pathname}`;
+  }
+  return result === true ? "allow" : "deny";
+}
+
+async function run() {
+  const uri = process.env.MONGODB_URI || "";
+  if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(uri)) {
+    console.error("Refusing to run: MONGODB_URI must point at a local disposable database.");
+    process.exit(1);
+  }
+  await mongoose.connect(uri, { bufferCommands: false, serverSelectionTimeoutMS: 5000 });
+  await User.init();
+  await User.deleteMany({ email: { $regex: `^${PREFIX}` } });
+
+  try {
+    console.log("\n--- 1. Password & input validation ---");
+    assert(validatePrivilegedPassword("short1!A", ADMIN_EMAIL).length > 0, "Short password rejected");
+    assert(validatePrivilegedPassword("alllowercase12345!", ADMIN_EMAIL).length > 0, "Password without uppercase rejected");
+    assert(validatePrivilegedPassword("NotariPassword#2026", ADMIN_EMAIL).length > 0, "Password with common words rejected");
+    assert(validatePrivilegedPassword(ADMIN_PW, ADMIN_EMAIL).length === 0, "Strong password accepted");
+    const invalid = await provisionPrivilegedAccount({ role: USER_ROLES.ADMIN, email: "not-an-email", name: "X Admin", password: ADMIN_PW });
+    assert(invalid.status === "invalid", "Invalid email refused before touching the DB");
+    const badRole = await provisionPrivilegedAccount({ role: "student" as never, email: ADMIN_EMAIL, name: "X", password: ADMIN_PW });
+    assert(badRole.status === "invalid", "Non-privileged role refused by provisioning");
+
+    console.log("\n--- 2. Successful Admin & Superadmin provisioning ---");
+    const admin = await provisionPrivilegedAccount({ role: USER_ROLES.ADMIN, email: ADMIN_EMAIL, name: "Test Admin", password: ADMIN_PW });
+    assert(admin.status === "created", "Admin account created");
+    const superadmin = await provisionPrivilegedAccount({ role: USER_ROLES.SUPERADMIN, email: SUPER_EMAIL, name: "Test Superadmin", password: SUPER_PW, allowAdditionalSuperadmin: true });
+    assert(superadmin.status === "created", "Superadmin account created");
+
+    console.log("\n--- 3. Password hashing & verification ---");
+    const adminCheck = await verifyProvisionedAccount(ADMIN_EMAIL, ADMIN_PW, USER_ROLES.ADMIN);
+    assert(adminCheck.hashed && adminCheck.passwordMatches && adminCheck.roleMatches && adminCheck.active, "Admin: bcrypt hash stored, verifies, correct role, active+verified");
+    const superCheck = await verifyProvisionedAccount(SUPER_EMAIL, SUPER_PW, USER_ROLES.SUPERADMIN);
+    assert(superCheck.hashed && superCheck.passwordMatches && superCheck.roleMatches && superCheck.active, "Superadmin: bcrypt hash stored, verifies, correct role, active+verified");
+    const rawAdmin = await User.findOne({ email: ADMIN_EMAIL }).select("+password").lean();
+    assert(rawAdmin?.password !== ADMIN_PW && rawAdmin?.password?.startsWith("$2"), "No plaintext password in the database");
+    assert(!(await bcrypt.compare(SUPER_PW, rawAdmin!.password!)), "Admin hash does not accept the Superadmin password");
+
+    console.log("\n--- 4. Duplicate prevention & no silent promotion ---");
+    const hashBefore = rawAdmin!.password;
+    const dupe = await provisionPrivilegedAccount({ role: USER_ROLES.ADMIN, email: ADMIN_EMAIL, name: "Dupe", password: "Different#Pass2026zz" });
+    const afterDupe = await User.findOne({ email: ADMIN_EMAIL }).select("+password name").lean();
+    assert(dupe.status === "exists", "Re-provisioning the same email reports 'exists'");
+    assert(afterDupe?.password === hashBefore && afterDupe?.name === "Test Admin", "Existing admin password and name untouched");
+    assert((await User.countDocuments({ email: ADMIN_EMAIL })) === 1, "Still exactly one account for that email");
+
+    await User.create({ name: "Test Student", email: STUDENT_EMAIL, password: await bcrypt.hash(MEMBER_PW, 10), role: USER_ROLES.STUDENT, isVerified: true });
+    await User.create({ name: "Test Organizer", email: ORGANIZER_EMAIL, password: await bcrypt.hash(MEMBER_PW, 10), role: USER_ROLES.ORGANIZER, isOrganizer: true, isVerified: true });
+    const promote = await provisionPrivilegedAccount({ role: USER_ROLES.SUPERADMIN, email: STUDENT_EMAIL, name: "Promote", password: SUPER_PW, allowAdditionalSuperadmin: true });
+    const studentAfter = await User.findOne({ email: STUDENT_EMAIL }).lean();
+    assert(promote.status === "exists" && studentAfter?.role === USER_ROLES.STUDENT, "Existing student is NOT promoted to superadmin");
+    const promoteAdmin = await provisionPrivilegedAccount({ role: USER_ROLES.SUPERADMIN, email: ADMIN_EMAIL, name: "Promote", password: SUPER_PW, allowAdditionalSuperadmin: true });
+    assert(promoteAdmin.status === "exists" && (await User.findOne({ email: ADMIN_EMAIL }).lean())?.role === USER_ROLES.ADMIN, "Existing admin is NOT promoted to superadmin");
+    const secondSuper = await provisionPrivilegedAccount({ role: USER_ROLES.SUPERADMIN, email: `${PREFIX}super2@notari-test.local`, name: "Second", password: "Another#Owner42Vault" });
+    assert(secondSuper.status === "superadmin_exists", "Second superadmin blocked without explicit --additional-superadmin");
+
+    console.log("\n--- 5. Portal enforcement (server-side, DB role) ---");
+    const adminOk = await authenticateWithPassword(ADMIN_EMAIL, ADMIN_PW, undefined, LOGIN_PORTALS.ADMIN);
+    assert(adminOk.role === USER_ROLES.ADMIN, "Admin signs in on the Admin portal");
+    const superOk = await authenticateWithPassword(SUPER_EMAIL, SUPER_PW, undefined, LOGIN_PORTALS.SUPERADMIN);
+    assert(superOk.role === USER_ROLES.SUPERADMIN, "Superadmin signs in on the Superadmin portal");
+    assert((await loginError(ADMIN_EMAIL, ADMIN_PW, LOGIN_PORTALS.SUPERADMIN)) instanceof WrongPortalError, "Admin rejected on the Superadmin portal");
+    assert((await loginError(SUPER_EMAIL, SUPER_PW, LOGIN_PORTALS.ADMIN)) instanceof WrongPortalError, "Superadmin rejected on the Admin portal");
+    assert((await loginError(ADMIN_EMAIL, ADMIN_PW, LOGIN_PORTALS.MEMBER)) instanceof WrongPortalError, "Admin rejected on the student/organizer portal");
+    assert((await loginError(STUDENT_EMAIL, MEMBER_PW, LOGIN_PORTALS.ADMIN)) instanceof WrongPortalError, "Student rejected on the Admin portal");
+    assert((await loginError(ORGANIZER_EMAIL, MEMBER_PW, LOGIN_PORTALS.SUPERADMIN)) instanceof WrongPortalError, "Organizer rejected on the Superadmin portal");
+    const studentOk = await authenticateWithPassword(STUDENT_EMAIL, MEMBER_PW, undefined, LOGIN_PORTALS.MEMBER);
+    assert(studentOk.role === USER_ROLES.STUDENT, "Student still signs in directly on /login (no OTP)");
+
+    const wrongPw = await loginError(ADMIN_EMAIL, "Wrong#Password2026x", LOGIN_PORTALS.ADMIN);
+    const noUser = await loginError(`${PREFIX}nobody@notari-test.local`, ADMIN_PW, LOGIN_PORTALS.ADMIN);
+    const isGeneric = (e: unknown) => e instanceof CredentialsSignin && !(e instanceof WrongPortalError) && !(e instanceof AccountSuspendedError) && !(e instanceof EmailNotVerifiedError);
+    assert(isGeneric(wrongPw) && isGeneric(noUser), "Wrong password and unknown email give the same generic error (no account enumeration)");
+    const wrongPwOtherPortal = await loginError(ADMIN_EMAIL, "Wrong#Password2026x", LOGIN_PORTALS.SUPERADMIN);
+    assert(isGeneric(wrongPwOtherPortal), "Wrong password on another portal does not reveal the account's role");
+
+    console.log("\n--- 6. Suspended accounts ---");
+    await User.updateOne({ email: ADMIN_EMAIL }, { $set: { status: "suspended" } });
+    assert((await loginError(ADMIN_EMAIL, ADMIN_PW, LOGIN_PORTALS.ADMIN)) instanceof AccountSuspendedError, "Suspended admin cannot sign in");
+    assert(isGeneric(await loginError(ADMIN_EMAIL, "Wrong#Password2026x", LOGIN_PORTALS.ADMIN)), "Suspension is not revealed without the correct password");
+    await User.updateOne({ email: ADMIN_EMAIL }, { $set: { status: "active" } });
+
+    console.log("\n--- 7. Route protection matrix (middleware authorized()) ---");
+    const A = { role: USER_ROLES.ADMIN };
+    const S = { role: USER_ROLES.SUPERADMIN };
+    const ST = { role: USER_ROLES.STUDENT };
+    const OR = { role: USER_ROLES.ORGANIZER, isOrganizer: true };
+    const cases: Array<[string, typeof A | null, string]> = [
+      ["/admin", A, "allow"],
+      ["/admin/events", A, "allow"],
+      ["/admin/financial", A, "redirect:/admin"],
+      ["/admin/users", A, "redirect:/admin"],
+      ["/superadmin", A, "redirect:/admin"],
+      ["/superadmin", S, "allow"],
+      ["/admin", S, "allow"],
+      ["/admin/financial", S, "allow"],
+      ["/admin/users", S, "allow"],
+      ["/admin", ST, "redirect:/student"],
+      ["/superadmin", ST, "redirect:/student"],
+      ["/admin", OR, "redirect:/organizer"],
+      ["/superadmin", OR, "redirect:/organizer"],
+      ["/admin/financial", OR, "redirect:/organizer"],
+      ["/admin", null, "redirect:/login/admin"],
+      ["/superadmin", null, "redirect:/login/superadmin"],
+      ["/admin/financial", null, "redirect:/login/superadmin"],
+      ["/student", A, "redirect:/admin"],
+      ["/student", S, "redirect:/superadmin"],
+      ["/organizer", S, "redirect:/superadmin"],
+      ["/login/admin", A, "redirect:/admin"],
+      ["/login/superadmin", S, "redirect:/superadmin"],
+      ["/login", S, "redirect:/superadmin"],
+      ["/student", ST, "allow"],
+      ["/organizer", OR, "allow"],
+    ];
+    for (const [path, user, expected] of cases) {
+      const actual = route(path, user);
+      assert(actual === expected, `${user ? user.role : "anonymous"} → ${path} = ${expected}`, `got ${actual}`);
+    }
+  } finally {
+    await User.deleteMany({ email: { $regex: `^${PREFIX}` } });
+    await mongoose.disconnect();
+  }
+
+  console.log(`\n📊 PRIVILEGED PROVISIONING RESULTS: ${passed} PASSED, ${failed} FAILED\n`);
+  if (failed > 0) process.exitCode = 1;
+}
+
+run().catch((error) => {
+  console.error("❌ Test run crashed:", error);
+  process.exitCode = 1;
+});

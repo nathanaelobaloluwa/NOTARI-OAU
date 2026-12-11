@@ -281,6 +281,10 @@ export function AdminUsersClient() {
                         {/* Superadmin accounts are managed only via offline provisioning tooling */}
                         {u.role === USER_ROLES.SUPERADMIN ? (
                           <span className="text-[11px] text-slate-400 italic">Managed via provisioning</span>
+                        ) : u.role === USER_ROLES.ADMIN ? (
+                          <a href="/superadmin/admins" className="text-[11px] text-indigo-600 font-semibold hover:underline">
+                            Manage in Admin Management
+                          </a>
                         ) : (
                         <>
                         {/* Toggle Suspend / Reactivate */}

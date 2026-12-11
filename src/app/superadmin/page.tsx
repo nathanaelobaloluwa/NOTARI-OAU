@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { Metadata } from "next";
-import { DollarSign, UserCheck, LayoutDashboard, ShieldCheck, Users } from "lucide-react";
+import { DollarSign, UserCheck, LayoutDashboard, ShieldCheck, Users, UserCog } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
@@ -16,6 +16,12 @@ export const dynamic = "force-dynamic";
 
 const CONSOLE_AREAS = [
   {
+    name: "Admin Management",
+    href: "/superadmin/admins",
+    icon: UserCog,
+    description: "Invite Administrators, suspend, reactivate or revoke their access, and review admin activity. Superadmin only.",
+  },
+  {
     name: "Financial & Payouts",
     href: "/admin/financial",
     icon: DollarSign,
@@ -25,7 +31,7 @@ const CONSOLE_AREAS = [
     name: "Users & Access Control",
     href: "/admin/users",
     icon: UserCheck,
-    description: "Search accounts, suspend or reactivate, and assign Student, Organizer or Admin roles.",
+    description: "Search accounts, suspend or reactivate students and organizers, and switch Student/Organizer roles. Superadmin only.",
   },
   {
     name: "Admin Portal",
@@ -86,7 +92,7 @@ export default async function SuperadminConsolePage() {
         })}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {CONSOLE_AREAS.map((area) => {
           const Icon = area.icon;
           return (

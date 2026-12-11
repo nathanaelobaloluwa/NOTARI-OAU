@@ -220,7 +220,7 @@ export async function PATCH(req: NextRequest) {
         action,
         actor: currentUser,
         targetType: "user",
-        targetId: targetUser._id as string,
+        targetId: String(targetUser._id),
         targetEmail: targetUser.email,
         details,
         ipAddress: ip,

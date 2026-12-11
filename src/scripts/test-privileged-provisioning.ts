@@ -38,6 +38,7 @@ import {
 } from "../lib/auth/auth";
 import { authConfig } from "../lib/auth/auth.config";
 import { verifyRoleInDb, isActiveAdminInDb, ForbiddenError } from "../lib/auth/rbac";
+import { checkTestDatabase } from "./lib/test-db-guard";
 
 const PREFIX = "test_privprov_";
 const ADMIN_EMAIL = `${PREFIX}admin@notari-test.local`;
@@ -83,20 +84,6 @@ function route(path: string, user: { role: string; isOrganizer?: boolean } | nul
     return `redirect:${location.pathname}`;
   }
   return result === true ? "allow" : "deny";
-}
-
-/** Returns an error message if the URI is not an acceptable disposable test database. */
-function checkTestDatabase(uri: string): string | null {
-  const match = /^(mongodb(?:\+srv)?):\/\/(?:.*@)?([^/?]+)\/([^?]+)/.exec(uri.trim());
-  if (!match) return "MONGODB_URI must be a mongodb:// URI that names a database, e.g. mongodb://127.0.0.1:27017/notari_test";
-  const [, scheme, hosts, database] = match;
-  if (!/test/i.test(database)) return `Database name "${database}" must contain "test".`;
-  const local =
-    scheme === "mongodb" &&
-    hosts.split(",").every((h) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(h.trim()));
-  if (local) return null;
-  if (process.env.NOTARI_TEST_REMOTE_DB_CONFIRM === `${hosts}/${database}`) return null;
-  return `Non-local host. Only a dedicated test cluster may be used, by setting NOTARI_TEST_REMOTE_DB_CONFIRM to exactly "<host>/<database>".`;
 }
 
 const TEST_EMAIL_FILTER = { email: { $regex: `^${PREFIX}`, $options: "i" } };

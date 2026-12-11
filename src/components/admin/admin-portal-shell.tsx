@@ -28,6 +28,7 @@ import {
   ChevronDown,
   X,
   ShieldCheck,
+  UserCog,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { USER_ROLES, ROLE_LABELS, isSuperadminOnlyPath, isSuperadminRole } from "@/constants/roles";
@@ -61,13 +62,20 @@ const SUPERADMIN_CONSOLE_NAV_ITEM = {
   badge: undefined as string | undefined,
 };
 
+const ADMIN_MANAGEMENT_NAV_ITEM = {
+  name: "Admin Management",
+  href: "/superadmin/admins",
+  icon: UserCog,
+  badge: undefined as string | undefined,
+};
+
 /**
  * Navigation visible to the current role. Superadmin-only areas are hidden from
  * Admins here for clarity; access is enforced by middleware and the APIs.
  */
 function navForRole(role: string | undefined) {
   if (isSuperadminRole(role)) {
-    return [SUPERADMIN_CONSOLE_NAV_ITEM, ...ADMIN_PORTAL_NAV];
+    return [SUPERADMIN_CONSOLE_NAV_ITEM, ADMIN_MANAGEMENT_NAV_ITEM, ...ADMIN_PORTAL_NAV];
   }
   return ADMIN_PORTAL_NAV.filter((item) => !isSuperadminOnlyPath(item.href));
 }

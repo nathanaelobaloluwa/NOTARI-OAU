@@ -25,6 +25,8 @@ declare module "next-auth/jwt" {
     role?: UserRole;
     isOrganizer?: boolean;
     sessionVersion?: number;
+    /** Epoch ms when role/organizer claims were last read from MongoDB. */
+    claimsCheckedAt?: number;
   }
 }
 

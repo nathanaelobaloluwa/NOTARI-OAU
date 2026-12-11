@@ -1,7 +1,7 @@
 import React from "react";
 import { auth } from "@/lib/auth/auth";
 import { redirect } from "next/navigation";
-import { USER_ROLES, isAdminRole } from "@/constants/roles";
+import { isAdminRole } from "@/constants/roles";
 import { AdminAnnouncementsClient } from "@/components/admin/AdminAnnouncementsClient";
 
 export const metadata = {

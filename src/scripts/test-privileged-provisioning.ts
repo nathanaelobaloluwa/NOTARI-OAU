@@ -159,7 +159,7 @@ async function run() {
     const S = { role: USER_ROLES.SUPERADMIN };
     const ST = { role: USER_ROLES.STUDENT };
     const OR = { role: USER_ROLES.ORGANIZER, isOrganizer: true };
-    const cases: Array<[string, typeof A | null, string]> = [
+    const cases: Array<[string, { role: string; isOrganizer?: boolean } | null, string]> = [
       ["/admin", A, "allow"],
       ["/admin/events", A, "allow"],
       ["/admin/financial", A, "redirect:/admin"],

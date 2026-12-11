@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth/auth";
 import { isActiveAdminInDb } from "@/lib/auth/rbac";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { OrganizerApplication } from "@/models/OrganizerApplication";
-import { USER_ROLES, isAdminRole } from "@/constants/roles";
+import { isAdminRole } from "@/constants/roles";
 import { APPLICATION_STATUS, APPLICANT_TYPES } from "@/constants/organizer";
 
 /**

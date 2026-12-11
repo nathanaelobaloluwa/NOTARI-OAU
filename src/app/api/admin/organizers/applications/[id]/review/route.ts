@@ -6,7 +6,7 @@ import { OrganizerApplication } from "@/models/OrganizerApplication";
 import { OrganizerProfile } from "@/models/OrganizerProfile";
 import { User } from "@/models/User";
 import { applicationReviewSchema } from "@/validators/organizer";
-import { USER_ROLES, ORGANIZER_STATUS, isAdminRole } from "@/constants/roles";
+import { ORGANIZER_STATUS, isAdminRole } from "@/constants/roles";
 import { APPLICATION_STATUS } from "@/constants/organizer";
 import { notificationService } from "@/services/notification.service";
 import mongoose from "mongoose";

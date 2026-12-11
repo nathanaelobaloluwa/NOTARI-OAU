@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import crypto from "crypto";
 import { env } from "@/config/env";
 import { auth } from "@/lib/auth/auth";
-import { USER_ROLES, isAdminRole } from "@/constants/roles";
+import { isAdminRole } from "@/constants/roles";
 
 /**
  * Constant-time string equality check to defend against timing attacks.

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { isActiveAdminInDb } from "@/lib/auth/rbac";
-import { USER_ROLES, isAdminRole } from "@/constants/roles";
+import { isAdminRole } from "@/constants/roles";
 import { announcementService } from "@/services/announcement.service";
 import { announcementReviewSchema } from "@/validators/announcement";
 

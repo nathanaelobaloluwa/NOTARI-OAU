@@ -5,7 +5,7 @@ import { OrganizerApplication } from "@/models/OrganizerApplication";
 import { OrganizerProfile } from "@/models/OrganizerProfile";
 import { organizerApplicationSchema } from "@/validators/organizer";
 import { APPLICATION_STATUS } from "@/constants/organizer";
-import { USER_ROLES, isAdminRole } from "@/constants/roles";
+import { isAdminRole } from "@/constants/roles";
 import { notificationService } from "@/services/notification.service";
 
 /**

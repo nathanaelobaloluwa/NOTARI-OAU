@@ -9,7 +9,7 @@ export async function GET() {
     const session = await auth();
     const role = (session?.user as { role?: string })?.role;
 
-    if (!session?.user?.id || !isAdminRole(role) || !(await isActiveAdminInDb(session.user.id))) {
+    if (!session?.user?.id || !isAdminRole(role) || !(await isActiveAdminInDb(session.user.id, session.user.sessionVersion ?? 0))) {
       return NextResponse.json(
         { success: false, message: "Unauthorized. Admin privileges required." },
         { status: 403 }

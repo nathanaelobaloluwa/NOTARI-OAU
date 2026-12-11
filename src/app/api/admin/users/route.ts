@@ -3,17 +3,17 @@ import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
 import { USER_ROLES, UserRole } from "@/constants/roles";
 import { requireSuperadmin, AuthorizationError, ForbiddenError } from "@/lib/auth/rbac";
+import { recordAdminAudit } from "@/lib/admin/admin-management";
+import { ADMIN_AUDIT_ACTIONS } from "@/models/AdminAuditLog";
 
 /**
- * Roles a Superadmin may assign through this API. `superadmin` is deliberately
- * excluded: Superadmin accounts can only be created with the offline
- * provisioning script (npm run provision:account), never over HTTP.
+ * Roles a Superadmin may assign through this API. Neither privileged role is
+ * assignable here: Admin access is granted only through invitation-based Admin
+ * Management (audited, user sets their own password), and Superadmin accounts
+ * only through the offline provisioning script. Existing accounts are never
+ * promoted to a privileged role over HTTP.
  */
-const ASSIGNABLE_ROLES: readonly UserRole[] = [
-  USER_ROLES.STUDENT,
-  USER_ROLES.ORGANIZER,
-  USER_ROLES.ADMIN,
-];
+const ASSIGNABLE_ROLES: readonly UserRole[] = [USER_ROLES.STUDENT, USER_ROLES.ORGANIZER];
 
 function authFailure(error: unknown) {
   if (error instanceof AuthorizationError) {
@@ -102,8 +102,11 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     let currentUserId: string;
+    let currentUser: { id: string; email: string; role: string };
     try {
-      currentUserId = (await requireSuperadmin()).id;
+      const me = await requireSuperadmin();
+      currentUserId = me.id;
+      currentUser = { id: me.id, email: me.email, role: me.role };
     } catch (error) {
       const res = authFailure(error);
       if (res) return res;
@@ -149,6 +152,24 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    // Administrator accounts are managed only in Admin Management (suspend,
+    // reactivate, revoke) so every change is audited and sessions are revoked.
+    if (targetUser.role === USER_ROLES.ADMIN) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Administrator accounts are managed in Superadmin Console → Admin Management.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const before = {
+      role: targetUser.role,
+      status: targetUser.status || "active",
+      isOrganizer: Boolean(targetUser.isOrganizer),
+    };
+
     if (role !== undefined) {
       if (!ASSIGNABLE_ROLES.includes(role)) {
         return NextResponse.json(
@@ -176,7 +197,35 @@ export async function PATCH(req: NextRequest) {
       targetUser.isOrganizer = Boolean(isOrganizer);
     }
 
+    // Any role or status change invalidates the user's existing sessions.
+    if (targetUser.role !== before.role || (targetUser.status || "active") !== before.status) {
+      targetUser.sessionVersion = (targetUser.sessionVersion || 0) + 1;
+    }
+
     await targetUser.save();
+
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+    const audits: Array<[typeof ADMIN_AUDIT_ACTIONS[keyof typeof ADMIN_AUDIT_ACTIONS], Record<string, string | boolean>]> = [];
+    if (targetUser.role !== before.role) {
+      audits.push([ADMIN_AUDIT_ACTIONS.USER_ROLE_CHANGED, { from: before.role, to: targetUser.role }]);
+    }
+    if ((targetUser.status || "active") !== before.status) {
+      audits.push([ADMIN_AUDIT_ACTIONS.USER_STATUS_CHANGED, { from: before.status, to: targetUser.status || "active" }]);
+    }
+    if (Boolean(targetUser.isOrganizer) !== before.isOrganizer) {
+      audits.push([ADMIN_AUDIT_ACTIONS.USER_ORGANIZER_FLAG_CHANGED, { from: before.isOrganizer, to: Boolean(targetUser.isOrganizer) }]);
+    }
+    for (const [action, details] of audits) {
+      await recordAdminAudit({
+        action,
+        actor: currentUser,
+        targetType: "user",
+        targetId: targetUser._id as string,
+        targetEmail: targetUser.email,
+        details,
+        ipAddress: ip,
+      });
+    }
 
     return NextResponse.json({
       success: true,

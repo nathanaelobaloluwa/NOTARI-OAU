@@ -25,7 +25,7 @@ export async function POST(
       return NextResponse.json({ success: false, message: "Unauthorized." }, { status: 401 });
     }
 
-    if (!isAdminRole(session.user.role) || !(await isActiveAdminInDb(session.user.id))) {
+    if (!isAdminRole(session.user.role) || !(await isActiveAdminInDb(session.user.id, session.user.sessionVersion ?? 0))) {
       return NextResponse.json(
         { success: false, message: "Forbidden: Superadmin credentials required." },
         { status: 403 }

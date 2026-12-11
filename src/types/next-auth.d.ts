@@ -7,6 +7,7 @@ declare module "next-auth" {
       id: string;
       role: UserRole;
       isOrganizer?: boolean;
+      sessionVersion?: number;
     } & DefaultSession["user"];
   }
 
@@ -14,6 +15,7 @@ declare module "next-auth" {
     id?: string;
     role?: UserRole;
     isOrganizer?: boolean;
+    sessionVersion?: number;
   }
 }
 
@@ -22,6 +24,7 @@ declare module "next-auth/jwt" {
     id?: string;
     role?: UserRole;
     isOrganizer?: boolean;
+    sessionVersion?: number;
   }
 }
 

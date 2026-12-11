@@ -20,6 +20,17 @@ export interface IUserDocument extends Document {
   status?: "active" | "suspended";
   passwordResetToken?: string;
   passwordResetExpires?: Date;
+  /**
+   * Incremented whenever privileged access is suspended or revoked. Copied into
+   * the JWT at sign-in; privileged server checks reject sessions whose copy no
+   * longer matches, which invalidates existing sessions without a session store.
+   */
+  sessionVersion?: number;
+  /** Set when a Superadmin permanently revokes Admin access (cannot be reactivated). */
+  adminAccessRevokedAt?: Date;
+  adminAccessRevokedBy?: mongoose.Types.ObjectId;
+  /** Superadmin who issued the invitation this Admin account was created from. */
+  invitedBy?: mongoose.Types.ObjectId;
   lastLoginAt?: Date;
   recentLogins?: Array<{
     timestamp: Date;
@@ -94,6 +105,10 @@ const UserSchema = new Schema<IUserDocument>(
     },
     passwordResetToken: { type: String, select: false },
     passwordResetExpires: { type: Date, select: false },
+    sessionVersion: { type: Number, default: 0 },
+    adminAccessRevokedAt: { type: Date },
+    adminAccessRevokedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    invitedBy: { type: Schema.Types.ObjectId, ref: "User" },
     emailPreferences: {
       eventReminders: { type: Boolean, default: true },
       campusAnnouncements: { type: Boolean, default: true },

@@ -91,6 +91,7 @@ export const authConfig: NextAuthConfig = {
         token.id = user.id;
         token.role = (user as { role?: string }).role || USER_ROLES.STUDENT;
         token.isOrganizer = Boolean((user as { isOrganizer?: boolean }).isOrganizer);
+        token.sessionVersion = Number((user as { sessionVersion?: number }).sessionVersion || 0);
         token.picture = (user as { image?: string }).image || (user as { profilePhotoUrl?: string }).profilePhotoUrl;
       }
       if (trigger === "update" && updateData) {
@@ -113,6 +114,7 @@ export const authConfig: NextAuthConfig = {
         session.user.id = (token.id as string) || (token.sub as string);
         (session.user as { role?: string }).role = (token.role as string) || USER_ROLES.STUDENT;
         (session.user as { isOrganizer?: boolean }).isOrganizer = Boolean(token.isOrganizer);
+        (session.user as { sessionVersion?: number }).sessionVersion = Number(token.sessionVersion || 0);
         if (token.picture) {
           session.user.image = token.picture as string;
         } else if (token.picture === null) {

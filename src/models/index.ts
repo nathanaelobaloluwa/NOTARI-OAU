@@ -14,3 +14,5 @@ export * from "./FinancialLedger";
 export * from "./Notification";
 export * from "./EmailDelivery";
 export * from "./EventReminderDispatch";
+export * from "./AdminInvitation";
+export * from "./AdminAuditLog";

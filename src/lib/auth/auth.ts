@@ -90,6 +90,7 @@ async function recordLoginAndBuildSessionUser(user: IUserDocument, req: MinimalR
     email: user.email,
     role: user.role,
     isOrganizer: Boolean(user.isOrganizer || user.role === "organizer"),
+    sessionVersion: user.sessionVersion || 0,
     image: servedImage,
   };
 }
@@ -187,6 +188,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           const user = await User.findOne({ email: targetEmail });
           if (!user || user.status === "suspended" || !user.isVerified) {
             console.warn(`🔒 Auto-login rejected for ${targetEmail}: account suspended or unverified.`);
+            return null;
+          }
+          // Post-registration auto-login is a member-portal flow only. Staff accounts
+          // must always sign in through their own portal with a password.
+          if (!PORTAL_ALLOWED_ROLES[LOGIN_PORTALS.MEMBER].includes(user.role)) {
+            console.warn("🔒 Auto-login rejected: not a member-portal account.");
             return null;
           }
 

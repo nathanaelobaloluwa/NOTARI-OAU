@@ -10,6 +10,8 @@ export interface AuthenticatedUser {
   email: string;
   role: UserRole;
   isOrganizer?: boolean;
+  /** Copy of User.sessionVersion taken at sign-in (0 for sessions issued before it existed). */
+  sessionVersion?: number;
 }
 
 export class AuthorizationError extends Error {
@@ -52,6 +54,7 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
     email: session.user.email || "",
     role,
     isOrganizer,
+    sessionVersion: Number((session.user as { sessionVersion?: number }).sessionVersion || 0),
   };
 }
 
@@ -76,7 +79,7 @@ export async function requireRole(allowedRoles: UserRole[]): Promise<Authenticat
  */
 async function requireDbVerifiedRole(allowedRoles: UserRole[]): Promise<AuthenticatedUser> {
   const user = await requireRole(allowedRoles);
-  const role = await verifyRoleInDb(user.id, allowedRoles);
+  const role = await verifyRoleInDb(user.id, allowedRoles, user.sessionVersion ?? 0);
   return { ...user, role };
 }
 
@@ -84,13 +87,24 @@ async function requireDbVerifiedRole(allowedRoles: UserRole[]): Promise<Authenti
  * Database half of the privileged-role check: throws ForbiddenError unless the
  * user exists, is not suspended and currently holds one of `allowedRoles` in
  * MongoDB. Returns the role read from the database (never from the JWT).
+ *
+ * When `sessionVersion` is given (the copy stored in the caller's JWT), it must
+ * match the database value: suspending or revoking access increments it, so
+ * every session issued before that change is rejected, even after reactivation.
  */
-export async function verifyRoleInDb(userId: string, allowedRoles: UserRole[]): Promise<UserRole> {
+export async function verifyRoleInDb(
+  userId: string,
+  allowedRoles: UserRole[],
+  sessionVersion?: number
+): Promise<UserRole> {
   await connectToDatabase();
-  const dbUser = await User.findById(userId).select("role status").lean();
+  const dbUser = await User.findById(userId).select("role status sessionVersion adminAccessRevokedAt").lean();
 
-  if (!dbUser || dbUser.status === "suspended") {
+  if (!dbUser || dbUser.status === "suspended" || dbUser.adminAccessRevokedAt) {
     throw new ForbiddenError("Access denied. This account is not active.");
+  }
+  if (sessionVersion !== undefined && (dbUser.sessionVersion || 0) !== sessionVersion) {
+    throw new ForbiddenError("Access denied. This session is no longer valid. Please sign in again.");
   }
   if (!allowedRoles.includes(dbUser.role as UserRole)) {
     throw new ForbiddenError("Access denied. Insufficient permissions.");
@@ -102,10 +116,14 @@ export async function verifyRoleInDb(userId: string, allowedRoles: UserRole[]): 
  * Boolean form of the database check used by routes that build their own
  * error responses: true only for an active Admin or Superadmin account.
  */
-export async function isActiveAdminInDb(userId: string): Promise<boolean> {
-  await connectToDatabase();
-  const dbUser = await User.findById(userId).select("role status").lean();
-  return Boolean(dbUser && dbUser.status !== "suspended" && isAdminRole(dbUser.role));
+export async function isActiveAdminInDb(userId: string, sessionVersion?: number): Promise<boolean> {
+  try {
+    const role = await verifyRoleInDb(userId, [USER_ROLES.ADMIN, USER_ROLES.SUPERADMIN], sessionVersion);
+    return isAdminRole(role);
+  } catch (error) {
+    if (error instanceof ForbiddenError) return false;
+    throw error;
+  }
 }
 
 /**

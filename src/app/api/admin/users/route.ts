@@ -4,6 +4,7 @@ import { User } from "@/models/User";
 import { USER_ROLES, UserRole } from "@/constants/roles";
 import { requireSuperadmin, AuthorizationError, ForbiddenError } from "@/lib/auth/rbac";
 import { recordAdminAudit } from "@/lib/admin/admin-management";
+import { isDirectOrganizerGrant, ORGANIZER_GRANT_REFUSED_MESSAGE } from "@/lib/admin/organizer-grant-policy";
 import { ADMIN_AUDIT_ACTIONS } from "@/models/AdminAuditLog";
 
 /**
@@ -164,6 +165,12 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    // Organizer access comes only from an approved organizer application (which
+    // creates the approved OrganizerProfile). This endpoint can remove it, never grant it.
+    if (isDirectOrganizerGrant(targetUser, { role, isOrganizer })) {
+      return NextResponse.json({ success: false, message: ORGANIZER_GRANT_REFUSED_MESSAGE }, { status: 400 });
+    }
+
     const before = {
       role: targetUser.role,
       status: targetUser.status || "active",
@@ -178,9 +185,6 @@ export async function PATCH(req: NextRequest) {
         );
       }
       targetUser.role = role;
-      if (role === USER_ROLES.ORGANIZER) {
-        targetUser.isOrganizer = true;
-      }
     }
 
     if (status !== undefined) {

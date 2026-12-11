@@ -4,6 +4,7 @@ import { connectToDatabase } from "@/lib/database/mongoose";
 import { OrganizerProfile } from "@/models/OrganizerProfile";
 import { organizerProfileUpdateSchema } from "@/validators/organizer";
 import { ORGANIZER_STATUS } from "@/constants/roles";
+import { isEligibleOrganizer } from "@/lib/auth/organizer-eligibility";
 
 /**
  * GET /api/organizer/profile
@@ -30,7 +31,8 @@ export async function GET() {
     }
 
     // Server-side database verification of approval status
-    if (profile.status !== ORGANIZER_STATUS.APPROVED) {
+    // Approved profile AND an active account with organizer capability (MongoDB).
+    if (profile.status !== ORGANIZER_STATUS.APPROVED || !(await isEligibleOrganizer(session.user.id))) {
       return NextResponse.json(
         {
           success: false,
@@ -89,7 +91,8 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    if (profile.status !== ORGANIZER_STATUS.APPROVED) {
+    // Approved profile AND an active account with organizer capability (MongoDB).
+    if (profile.status !== ORGANIZER_STATUS.APPROVED || !(await isEligibleOrganizer(session.user.id))) {
       return NextResponse.json(
         {
           success: false,

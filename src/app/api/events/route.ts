@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     // Enforce server-side authorization: only verified approved organizers or admins can submit events
-    const authUser = await requireApprovedOrganizer(true);
+    const authUser = await requireApprovedOrganizer();
 
     const body = await request.json();
     const validated = createEventSchema.parse(body);

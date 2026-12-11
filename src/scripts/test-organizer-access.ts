@@ -3,10 +3,14 @@
  *
  * Part A runs without a database: middleware route matrix, dashboard routing,
  * session-token rules, page-guard redirects and static wiring checks.
- * Part B needs an ISOLATED test database (see ./lib/test-db-guard.ts) and is
- * skipped, and reported as skipped, when none is configured:
- *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
- *   npm run test:organizer-access
+ * Part B needs an ISOLATED test database (see ./lib/test-db-guard.ts).
+ *
+ * Two modes, so the database tests can never be skipped silently:
+ *   npm run test:organizer-access         Part A + Part B. Part B is required:
+ *                                         the run FAILS if it cannot run.
+ *     $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ *   npm run test:organizer-access:no-db   (or --no-db) Part A only, on purpose.
+ *                                         Database behaviour is NOT verified.
  *
  * Part B calls the real login function (authenticateWithPassword), the real
  * organizer authorization (authorizeOrganizerSession, the database half of
@@ -22,7 +26,7 @@ import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { USER_ROLES, LOGIN_PORTALS, ORGANIZER_STATUS, LoginPortal, dashboardPathForRole } from "../constants/roles";
 import { authConfig } from "../lib/auth/auth.config";
-import { checkTestDatabase } from "./lib/test-db-guard";
+import { checkTestDatabase, checkTestEnvironment, connectTestDatabase } from "./lib/test-db-guard";
 
 const PREFIX = "test_orgacc_";
 const mail = (local: string) => `${PREFIX}${local}@oauife.edu.ng`;
@@ -255,7 +259,7 @@ async function partB() {
   const { provisionPrivilegedAccount, verifyProvisionedAccount } = await import("../lib/auth/provisioning");
   const nodeJwt = nodeJwtCallback as unknown as (p: unknown) => Promise<Record<string, unknown> | null>;
 
-  await mongoose.connect(process.env.MONGODB_URI!, { bufferCommands: false, serverSelectionTimeoutMS: 5000 });
+  await connectTestDatabase({ bufferCommands: false, serverSelectionTimeoutMS: 5000 });
   await Promise.all([User.init(), OrganizerProfile.init(), OrganizerApplication.init()]);
 
   const TEST = { email: { $regex: `^${PREFIX}`, $options: "i" } };
@@ -473,18 +477,49 @@ async function partB() {
 }
 
 async function main() {
-  console.log("NOTARI 2.0 — organizer access & privileged accounts tests");
-  await partA();
+  const args = process.argv.slice(2);
+  const unknownArgs = args.filter((arg) => arg !== "--no-db");
+  if (unknownArgs.length > 0) {
+    console.error(`Unknown argument(s): ${unknownArgs.join(" ")}. Use --no-db to run only the no-database tests.`);
+    process.exitCode = 1;
+    return;
+  }
+  const noDb = args.includes("--no-db");
 
-  const uri = process.env.MONGODB_URI;
-  const problem = uri ? checkTestDatabase(uri) : "MONGODB_URI not set";
-  if (problem) {
-    console.log(`\n⚠️  Part B (database) SKIPPED — not executed: ${problem}`);
+  console.log("NOTARI 2.0 — organizer access & privileged accounts tests");
+  console.log(noDb ? "Mode: --no-db (Part A only; database tests skipped on purpose)" : "Mode: full (Part A + Part B; Part B must run)");
+  await partA();
+  const partAPassed = passed;
+  const partAFailed = failed;
+
+  let partBStatus: string;
+  if (noDb) {
+    partBStatus = "NOT RUN (skipped on purpose with --no-db; database behaviour is NOT verified by this run)";
   } else {
-    await partB();
+    const uri = process.env.MONGODB_URI;
+    const problem = uri ? checkTestDatabase(uri) || checkTestEnvironment() : "MONGODB_URI not set";
+    if (problem) {
+      console.error(`\n❌ Part B (database) NOT RUN: ${problem}`);
+      failed++;
+      partBStatus = "NOT RUN, counted as a failure (database tests were required)";
+    } else {
+      try {
+        await partB();
+        if (passed + failed === partAPassed + partAFailed) {
+          console.error("\n❌ Part B (database) ran no checks");
+          failed++;
+        }
+      } catch (error) {
+        console.error(`\n❌ Part B (database) did not complete: ${error instanceof Error ? error.message : String(error)}`);
+        failed++;
+      }
+      partBStatus = `${passed - partAPassed} passed, ${failed - partAFailed} failed`;
+    }
   }
 
-  console.log(`\nResult: ${passed} passed, ${failed} failed${problem ? " (database tests NOT run)" : ""}`);
+  console.log(`\nPart A (no database): ${partAPassed} passed, ${partAFailed} failed`);
+  console.log(`Part B (database):    ${partBStatus}`);
+  console.log(`Result: ${passed} passed, ${failed} failed${noDb ? " (database tests NOT run: --no-db)" : ""}`);
   if (failed > 0) process.exitCode = 1;
 }
 

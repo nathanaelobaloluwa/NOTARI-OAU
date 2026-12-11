@@ -1,10 +1,72 @@
-import NextAuth, { CredentialsSignin } from "next-auth";
+import NextAuth, { CredentialsSignin, NextAuthConfig } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { authConfig } from "./auth.config";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User, IUserDocument } from "@/models/User";
 import { LoginPortal, LOGIN_PORTALS, PORTAL_ALLOWED_ROLES, UserRole, parseLoginPortal } from "@/constants/roles";
+import { isEligibleOrganizer } from "@/lib/auth/organizer-eligibility";
+
+/** How often (ms) a session's role/organizer claims are re-read from MongoDB. */
+export const SESSION_CLAIMS_REFRESH_MS = 60 * 1000;
+
+/**
+ * Current authorization claims for a session, read from MongoDB. Returns null
+ * when the session must end: account deleted or suspended, Admin access
+ * revoked, or sessionVersion changed (suspension/revocation/role change).
+ */
+export async function loadSessionClaims(userId: string, sessionVersion: number) {
+  await connectToDatabase();
+  const user = await User.findById(userId).select("role status sessionVersion adminAccessRevokedAt").lean();
+  if (!user || user.status === "suspended" || user.adminAccessRevokedAt) return null;
+  if ((user.sessionVersion || 0) !== sessionVersion) return null;
+  return {
+    role: user.role as UserRole,
+    isOrganizer: await isEligibleOrganizer(userId),
+  };
+}
+
+type NodeJwtCallback = NonNullable<NonNullable<NextAuthConfig["callbacks"]>["jwt"]>;
+
+/**
+ * Node-runtime JWT callback (the edge middleware uses authConfig's version,
+ * which cannot reach MongoDB). Re-reads role and organizer eligibility from
+ * the database at most every SESSION_CLAIMS_REFRESH_MS, or immediately on
+ * session.update(). The refreshed cookie is written whenever the browser
+ * fetches /api/auth/session (page load, tab focus, update()), so the
+ * middleware sees current claims too. The sessionVersion claim is never
+ * refreshed: a mismatch ends the session instead.
+ */
+export const nodeJwtCallback: NodeJwtCallback = async (params) => {
+  const token = await authConfig.callbacks!.jwt!(params);
+  if (!token) return token;
+  if (params.user) {
+    token.claimsCheckedAt = Date.now();
+    return token;
+  }
+  const userId = (token.id as string) || token.sub;
+  if (!userId) return token;
+  const due =
+    params.trigger === "update" ||
+    !token.claimsCheckedAt ||
+    Date.now() - Number(token.claimsCheckedAt) > SESSION_CLAIMS_REFRESH_MS;
+  if (!due) return token;
+
+  let claims;
+  try {
+    claims = await loadSessionClaims(userId, Number(token.sessionVersion || 0));
+  } catch (error) {
+    // Database unavailable: keep the current claims. Privileged routes still
+    // re-verify against the database and fail closed on their own.
+    console.error("Session claims refresh failed:", (error as Error)?.message);
+    return token;
+  }
+  if (!claims) return null; // ends the session
+  token.role = claims.role;
+  token.isOrganizer = claims.isOrganizer;
+  token.claimsCheckedAt = Date.now();
+  return token;
+};
 
 // Pre-computed bcrypt hash of a random value. Compared against when no account
 // matches, so response timing does not reveal whether an email is registered.
@@ -73,7 +135,9 @@ async function recordLoginAndBuildSessionUser(user: IUserDocument, req: MinimalR
     name: user.name,
     email: user.email,
     role: user.role,
-    isOrganizer: Boolean(user.isOrganizer || user.role === "organizer"),
+    // Organizer access comes from the full DB eligibility check (approved profile,
+    // active account), not just the isOrganizer flag.
+    isOrganizer: await isEligibleOrganizer(user._id.toString()),
     sessionVersion: user.sessionVersion || 0,
     image: servedImage,
   };
@@ -124,6 +188,10 @@ export async function authenticateWithPassword(
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
+  callbacks: {
+    ...authConfig.callbacks,
+    jwt: nodeJwtCallback,
+  },
   providers: [
     Credentials({
       name: "Credentials",

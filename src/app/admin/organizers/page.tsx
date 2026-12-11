@@ -1,4 +1,5 @@
 import React from "react";
+import { guardAdminPage } from "@/lib/auth/page-guards";
 import { Metadata } from "next";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { OrganizerProfile } from "@/models/OrganizerProfile";
@@ -16,6 +17,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function AdminOrganizersPage() {
+  await guardAdminPage();
   await connectToDatabase();
 
   const profiles = await OrganizerProfile.find()

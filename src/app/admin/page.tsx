@@ -1,4 +1,5 @@
 import React from "react";
+import { guardAdminPage } from "@/lib/auth/page-guards";
 import Link from "next/link";
 import Image from "next/image";
 import { Card } from "@/components/ui/card";
@@ -35,6 +36,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function AdminDashboardPage() {
+  await guardAdminPage();
   await connectToDatabase();
 
   const [

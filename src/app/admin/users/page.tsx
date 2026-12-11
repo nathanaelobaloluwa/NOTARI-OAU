@@ -1,4 +1,5 @@
 import React from "react";
+import { guardSuperadminPage } from "@/lib/auth/page-guards";
 import { Metadata } from "next";
 import { AdminUsersClient } from "@/components/admin/AdminUsersClient";
 
@@ -7,6 +8,9 @@ export const metadata: Metadata = {
   description: "Manage university student, organizer, and administrator accounts and permissions.",
 };
 
-export default function AdminUsersPage() {
+export const dynamic = "force-dynamic";
+
+export default async function AdminUsersPage() {
+  await guardSuperadminPage();
   return <AdminUsersClient />;
 }

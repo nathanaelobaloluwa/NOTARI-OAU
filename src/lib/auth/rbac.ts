@@ -76,9 +76,18 @@ export async function requireRole(allowedRoles: UserRole[]): Promise<Authenticat
  */
 async function requireDbVerifiedRole(allowedRoles: UserRole[]): Promise<AuthenticatedUser> {
   const user = await requireRole(allowedRoles);
+  const role = await verifyRoleInDb(user.id, allowedRoles);
+  return { ...user, role };
+}
 
+/**
+ * Database half of the privileged-role check: throws ForbiddenError unless the
+ * user exists, is not suspended and currently holds one of `allowedRoles` in
+ * MongoDB. Returns the role read from the database (never from the JWT).
+ */
+export async function verifyRoleInDb(userId: string, allowedRoles: UserRole[]): Promise<UserRole> {
   await connectToDatabase();
-  const dbUser = await User.findById(user.id).select("role status").lean();
+  const dbUser = await User.findById(userId).select("role status").lean();
 
   if (!dbUser || dbUser.status === "suspended") {
     throw new ForbiddenError("Access denied. This account is not active.");
@@ -86,8 +95,7 @@ async function requireDbVerifiedRole(allowedRoles: UserRole[]): Promise<Authenti
   if (!allowedRoles.includes(dbUser.role as UserRole)) {
     throw new ForbiddenError("Access denied. Insufficient permissions.");
   }
-
-  return { ...user, role: dbUser.role as UserRole };
+  return dbUser.role as UserRole;
 }
 
 /**

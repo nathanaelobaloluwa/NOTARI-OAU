@@ -79,7 +79,8 @@ export type ProvisionResult =
       existingStatus: string;
     }
   | { status: "invalid"; problems: string[] }
-  | { status: "superadmin_exists"; count: number };
+  | { status: "superadmin_exists"; count: number }
+  | { status: "password_reused" };
 
 export interface ProvisionInput {
   role: PrivilegedRole;
@@ -88,6 +89,31 @@ export interface ProvisionInput {
   password: string;
   /** Required to create a superadmin when at least one superadmin already exists. */
   allowAdditionalSuperadmin?: boolean;
+}
+
+/**
+ * Case-insensitive email match. The schema lowercases emails on save, but records
+ * written outside Mongoose (imports, manual fixes) may not be, so duplicate
+ * detection must not depend on stored casing.
+ */
+const CASE_INSENSITIVE = { locale: "en", strength: 2 } as const;
+
+function findByEmailCaseInsensitive(email: string) {
+  return User.findOne({ email: normalizeEmail(email) }).collation(CASE_INSENSITIVE);
+}
+
+/**
+ * True when `password` already unlocks an existing Admin or Superadmin account.
+ * Prevents one password being reused across privileged accounts (the Admin and
+ * Superadmin must have separate passwords). Reads only; returns a boolean.
+ */
+export async function isPasswordUsedByPrivilegedAccount(password: string): Promise<boolean> {
+  await connectToDatabase();
+  const accounts = await User.find({ role: { $in: PRIVILEGED_ROLES } }).select("+password").lean();
+  for (const account of accounts) {
+    if (account.password && (await bcrypt.compare(password, account.password))) return true;
+  }
+  return false;
 }
 
 export async function countPrivilegedAccounts() {
@@ -127,11 +153,11 @@ export async function provisionPrivilegedAccount(input: ProvisionInput): Promise
 
   await connectToDatabase();
 
-  const existing = await User.findOne({ email }).select("role status").lean();
+  const existing = await findByEmailCaseInsensitive(email).select("email role status").lean();
   if (existing) {
     return {
       status: "exists",
-      email,
+      email: existing.email,
       existingRole: existing.role,
       existingStatus: existing.status || "active",
     };
@@ -140,6 +166,10 @@ export async function provisionPrivilegedAccount(input: ProvisionInput): Promise
   if (input.role === USER_ROLES.SUPERADMIN && !input.allowAdditionalSuperadmin) {
     const count = await User.countDocuments({ role: USER_ROLES.SUPERADMIN });
     if (count > 0) return { status: "superadmin_exists", count };
+  }
+
+  if (await isPasswordUsedByPrivilegedAccount(input.password)) {
+    return { status: "password_reused" };
   }
 
   const passwordHash = await bcrypt.hash(input.password, PROVISIONING_BCRYPT_ROUNDS);
@@ -160,7 +190,7 @@ export async function provisionPrivilegedAccount(input: ProvisionInput): Promise
   } catch (error) {
     // Unique index race: another process created this email between check and insert.
     if ((error as { code?: number })?.code === 11000) {
-      const raced = await User.findOne({ email }).select("role status").lean();
+      const raced = await findByEmailCaseInsensitive(email).select("role status").lean();
       return {
         status: "exists",
         email,
@@ -178,7 +208,7 @@ export async function provisionPrivilegedAccount(input: ProvisionInput): Promise
  */
 export async function verifyProvisionedAccount(email: string, password: string, role: PrivilegedRole) {
   await connectToDatabase();
-  const user = await User.findOne({ email: normalizeEmail(email) }).select("+password role status isVerified").lean();
+  const user = await findByEmailCaseInsensitive(email).select("+password role status isVerified").lean();
   if (!user?.password) return { found: false, hashed: false, passwordMatches: false, roleMatches: false, active: false };
   return {
     found: true,

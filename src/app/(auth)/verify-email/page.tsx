@@ -17,6 +17,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { dashboardPathForRole } from "@/constants/roles";
 
 function VerifyEmailForm() {
   const router = useRouter();
@@ -163,14 +164,7 @@ function VerifyEmailForm() {
         });
 
         if (authRes && !authRes.error) {
-          const role = data.role || "student";
-          if (role === "admin") {
-            router.push("/admin");
-          } else if (role === "organizer") {
-            router.push("/organizer");
-          } else {
-            router.push("/student");
-          }
+          router.push(dashboardPathForRole(data.role || "student", Boolean(data.isOrganizer)));
           router.refresh();
           return;
         }

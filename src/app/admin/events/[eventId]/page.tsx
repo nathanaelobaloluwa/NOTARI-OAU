@@ -1,4 +1,5 @@
 import React from "react";
+import { guardAdminPage } from "@/lib/auth/page-guards";
 import Link from "next/link";
 import Image from "next/image";
 import { Card } from "@/components/ui/card";
@@ -12,6 +13,7 @@ interface AdminEventDetailProps {
 }
 
 export default async function AdminEventDetailPage({ params }: AdminEventDetailProps) {
+  await guardAdminPage();
   const { eventId } = await params;
   const event = MOCK_EVENTS.find((e) => e.id === eventId) || MOCK_EVENTS[0];
 

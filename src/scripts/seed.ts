@@ -37,12 +37,43 @@ loadLocalEnv();
 
 const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
 
+function isLocalMongoUri(uri: string): boolean {
+  const match = /^mongodb:\/\/(?:.*@)?([^/?]+)/.exec(uri.trim());
+  if (!match) return false;
+  return match[1]
+    .split(",")
+    .every((host) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host.trim()));
+}
+
+/**
+ * Inserts a seed document only if none matches `filter`. Existing documents are
+ * never modified ($setOnInsert), so re-running the seed can't overwrite a
+ * password, role or profile that already exists.
+ */
+async function insertIfMissing<T>(
+  model: mongoose.Model<T>,
+  filter: Record<string, unknown>,
+  doc: Record<string, unknown>
+): Promise<{ created: boolean }> {
+  const result = await model.updateOne(filter, { $setOnInsert: doc }, { upsert: true });
+  return { created: result.upsertedCount > 0 };
+}
+
 async function runSeed() {
   // Production safeguard: The seed script is strictly intended for development use.
   // Execution in production is unconditionally prohibited to prevent accidental account creation.
   if (process.env.NODE_ENV === "production") {
     console.error("❌ Refusing to run development seed script in a production environment (NODE_ENV=production).");
     console.error("   Development seeding is strictly disabled in production.");
+    process.exit(1);
+  }
+
+  // Second safeguard: NODE_ENV is usually unset on a developer machine, so it cannot
+  // be relied on when .env.local holds a production MONGODB_URI (e.g. for account
+  // provisioning). Seeding is only ever allowed against a local database.
+  if (!isLocalMongoUri(MONGODB_URI)) {
+    console.error("❌ Refusing to seed a non-local database. MONGODB_URI must point at localhost/127.0.0.1.");
+    console.error("   The seed script is for local development only and never runs against shared or production data.");
     process.exit(1);
   }
 
@@ -90,7 +121,7 @@ async function runSeed() {
 
     // Seed Config from environment (no hardcoded passwords)
     const adminConfig = {
-      name: process.env.SEED_ADMIN_NAME || "Super Administrator",
+      name: process.env.SEED_ADMIN_NAME || "Administrator",
       email: (process.env.SEED_ADMIN_EMAIL || "admin@notari.oau.edu.ng").toLowerCase().trim(),
       password: adminPassword,
     };
@@ -112,38 +143,38 @@ async function runSeed() {
       department: "Computer Science & Engineering",
     };
 
-    // 1. Seed Superadmin Account
-    const adminHash = await bcrypt.hash(adminConfig.password, 12);
-    const adminUser = await User.findOneAndUpdate(
-      { email: adminConfig.email },
-      {
-        name: adminConfig.name,
-        email: adminConfig.email,
-        password: adminHash,
-        role: USER_ROLES.ADMIN,
-        isVerified: true,
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-    console.log(`👤 [SUPERADMIN] Seeded account: ${adminUser.email} (Role: ${adminUser.role})`);
+    const report = (label: string, email: string, created: boolean) =>
+      console.log(
+        created
+          ? `${label} Created: ${email}`
+          : `${label} Already exists, left unchanged (password and role not modified): ${email}`
+      );
 
-    // 2. Seed Organizer Account & Profile
-    const orgHash = await bcrypt.hash(organizerConfig.password, 12);
-    const orgUser = await User.findOneAndUpdate(
-      { email: organizerConfig.email },
-      {
-        name: organizerConfig.name,
-        email: organizerConfig.email,
-        password: orgHash,
-        role: USER_ROLES.ORGANIZER,
-        isVerified: true,
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    // 1. Seed Admin Account (create-only; never overwrites an existing account)
+    const admin = await insertIfMissing(User, { email: adminConfig.email }, {
+      name: adminConfig.name,
+      email: adminConfig.email,
+      password: await bcrypt.hash(adminConfig.password, 12),
+      role: USER_ROLES.ADMIN,
+      isVerified: true,
+      emailVerifiedAt: new Date(),
+    });
+    report("👤 [ADMIN]     ", adminConfig.email, admin.created);
 
-    await OrganizerProfile.findOneAndUpdate(
-      { userId: orgUser._id },
-      {
+    // 2. Seed Organizer Account & Profile (create-only)
+    const organizer = await insertIfMissing(User, { email: organizerConfig.email }, {
+      name: organizerConfig.name,
+      email: organizerConfig.email,
+      password: await bcrypt.hash(organizerConfig.password, 12),
+      role: USER_ROLES.ORGANIZER,
+      isVerified: true,
+      emailVerifiedAt: new Date(),
+    });
+    report("🏢 [ORGANIZER] ", organizerConfig.email, organizer.created);
+    const orgUser = await User.findOne({ email: organizerConfig.email }).select("_id email role").lean();
+    if (!orgUser) throw new Error("Organizer seed account could not be read back.");
+
+    await insertIfMissing(OrganizerProfile, { userId: orgUser._id }, {
         userId: orgUser._id,
         organizerType: APPLICANT_TYPES.ORGANIZATION,
         organizationName: organizerConfig.name,
@@ -153,33 +184,26 @@ async function runSeed() {
         contactEmail: orgUser.email,
         contactPhone: "+2348012345678",
         status: ORGANIZER_STATUS.APPROVED,
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-    console.log(`🏢 [ORGANIZER]  Seeded account: ${orgUser.email} (Role: ${orgUser.role})`);
+    });
 
-    // 3. Seed Student Account
-    const studentHash = await bcrypt.hash(studentConfig.password, 12);
-    const studentUser = await User.findOneAndUpdate(
-      { email: studentConfig.email },
-      {
-        name: studentConfig.name,
-        email: studentConfig.email,
-        password: studentHash,
-        role: USER_ROLES.STUDENT,
-        matricNumber: studentConfig.matricNumber,
-        faculty: studentConfig.faculty,
-        department: studentConfig.department,
-        isVerified: true,
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-    console.log(`🎓 [STUDENT]    Seeded account: ${studentUser.email} (Role: ${studentUser.role}, Matric: ${studentUser.matricNumber})`);
+    // 3. Seed Student Account (create-only)
+    const student = await insertIfMissing(User, { email: studentConfig.email }, {
+      name: studentConfig.name,
+      email: studentConfig.email,
+      password: await bcrypt.hash(studentConfig.password, 12),
+      role: USER_ROLES.STUDENT,
+      matricNumber: studentConfig.matricNumber,
+      faculty: studentConfig.faculty,
+      department: studentConfig.department,
+      isVerified: true,
+      emailVerifiedAt: new Date(),
+    });
+    report("🎓 [STUDENT]   ", studentConfig.email, student.created);
 
     console.log("\n🎉 Database seeding completed successfully!");
     console.log("ℹ️  Note: Credentials were read safely from environment variables and hashed before saving.");
   } catch (error) {
-    console.error("❌ Database seeding error:", error);
+    console.error("❌ Database seeding error:", (error as Error)?.message || error);
     process.exit(1);
   } finally {
     await mongoose.disconnect();

@@ -14,6 +14,14 @@
  *   --allow-remote            Required when MONGODB_URI is not a local database
  *   --additional-superadmin   Required to create a second (or later) superadmin
  *
+ * Safety rails:
+ *   - --list is read-only (index/collection auto-creation is disabled for this script).
+ *   - The target is shown as host + database name only; credentials are never printed.
+ *   - The URI must name a database explicitly (no silent fallback to "test").
+ *   - Writing to a non-local database needs --allow-remote, an interactive terminal,
+ *     and typing both the database name and the account email to confirm.
+ *     --allow-remote does not skip any other check.
+ *
  * Password: entered interactively with hidden input (typed twice). For non-interactive
  * use only, set NOTARI_PROVISION_ADMIN_PASSWORD or NOTARI_PROVISION_SUPERADMIN_PASSWORD
  * in .env.local. Passwords are never printed, logged, or written anywhere except as a
@@ -24,6 +32,8 @@ import fs from "fs";
 import path from "path";
 import readline from "readline";
 import mongoose from "mongoose";
+
+let mongoUriSource = "shell environment";
 
 function loadLocalEnv() {
   const envPath = path.resolve(process.cwd(), ".env.local");
@@ -38,7 +48,10 @@ function loadLocalEnv() {
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
-    if (process.env[key] === undefined) process.env[key] = val;
+    if (process.env[key] === undefined) {
+      process.env[key] = val;
+      if (key === "MONGODB_URI") mongoUriSource = ".env.local";
+    }
   }
 }
 
@@ -81,15 +94,35 @@ function parseArgs(argv: string[]): CliArgs {
   return args;
 }
 
-function maskUri(uri: string): string {
-  return uri.replace(/\/\/[^@/]+@/, "//***:***@");
+interface MongoTarget {
+  scheme: string;
+  hosts: string[];
+  database: string;
 }
 
-function isLocalMongoUri(uri: string): boolean {
-  const hostPart = uri.replace(/^mongodb(\+srv)?:\/\//, "").replace(/^[^@/]+@/, "").split(/[/?]/)[0];
-  return hostPart
-    .split(",")
-    .every((host) => /^(localhost|127\.0\.0\.1|\[::1\]|::1)(:\d+)?$/i.test(host.trim()));
+/** Extracts scheme, hosts and database name. Credentials and options are discarded. */
+function describeMongoUri(uri: string): MongoTarget | null {
+  const match = /^(mongodb(?:\+srv)?):\/\/(?:.*@)?([^/?]+)(?:\/([^?]*))?/.exec(uri.trim());
+  if (!match) return null;
+  return {
+    scheme: match[1],
+    hosts: match[2].split(",").map((h) => h.trim()),
+    database: decodeURIComponent(match[3] || ""),
+  };
+}
+
+function isLocalTarget(target: MongoTarget): boolean {
+  return (
+    target.scheme === "mongodb" &&
+    target.hosts.every((host) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host))
+  );
+}
+
+/** Removes anything credential-like from text before it is printed. */
+function redact(text: string): string {
+  return text
+    .replace(/(mongodb(?:\+srv)?:\/\/)[^@\s/]*@/gi, "$1***:***@")
+    .replace(/(password|pwd|secret|token)=[^&\s]*/gi, "$1=***");
 }
 
 const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -145,6 +178,49 @@ function askHidden(question: string): Promise<string> {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+
+  const mongoUri = process.env.MONGODB_URI;
+  if (!mongoUri) {
+    console.error("❌ MONGODB_URI is not set. Add it to .env.local (see .env.example).");
+    process.exit(1);
+  }
+  const target = describeMongoUri(mongoUri);
+  if (!target) {
+    console.error("❌ MONGODB_URI is not a valid mongodb:// or mongodb+srv:// connection string.");
+    process.exit(1);
+  }
+  if (!target.database) {
+    console.error("❌ MONGODB_URI does not name a database (e.g. .../notari_oau). Refusing to guess.");
+    process.exit(1);
+  }
+  const remote = !isLocalTarget(target);
+
+  console.log("🔐 NOTARI 2.0 — Privileged Account Provisioning");
+  console.log(`🔌 Target: database "${target.database}" on ${target.hosts.join(", ")}${remote ? "  ⚠️  REMOTE" : "  (local)"}`);
+  console.log(`   MONGODB_URI read from: ${mongoUriSource}`);
+  console.log(`   Mode: ${args.list ? "read-only listing" : "create one account (existing accounts are never modified)"}`);
+
+  if (remote && !args.list && !args.allowRemote) {
+    console.error("\n❌ Refusing to write to a non-local database without --allow-remote.");
+    console.error("   Re-run with --allow-remote only if you intend to create the account on this database.");
+    process.exit(1);
+  }
+  if (remote && !args.list && !isInteractive) {
+    console.error("\n❌ Remote provisioning requires an interactive terminal for confirmation. Nothing was changed.");
+    process.exit(1);
+  }
+
+  // Never create indexes or collections from this script: --list must be strictly
+  // read-only, and provisioning must only ever insert one user document.
+  mongoose.set("autoIndex", false);
+  mongoose.set("autoCreate", false);
+  await mongoose.connect(mongoUri, {
+    bufferCommands: false,
+    serverSelectionTimeoutMS: 8000,
+    autoIndex: false,
+    autoCreate: false,
+  });
+
   const {
     isPrivilegedRole,
     validateProvisioningEmail,
@@ -155,22 +231,6 @@ async function main() {
     countPrivilegedAccounts,
     normalizeEmail,
   } = await import("../lib/auth/provisioning");
-
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error("❌ MONGODB_URI is not set. Add it to .env.local (see .env.example).");
-    process.exit(1);
-  }
-
-  const remote = !isLocalMongoUri(mongoUri);
-  console.log("🔐 NOTARI 2.0 — Privileged Account Provisioning");
-  console.log(`🔌 Target database: ${maskUri(mongoUri)}${remote ? "  ⚠️  (REMOTE)" : "  (local)"}`);
-
-  if (remote && !args.list && !args.allowRemote) {
-    console.error("\n❌ Refusing to write to a non-local database without --allow-remote.");
-    console.error("   Re-run with --allow-remote only if you intend to create the account on this database.");
-    process.exit(1);
-  }
 
   if (args.list) {
     const accounts = await listPrivilegedAccounts();
@@ -212,15 +272,20 @@ async function main() {
   if (!name && isInteractive) name = await ask(`${role} display name: `);
   name = name.trim() || (role === "superadmin" ? "Super Administrator" : "Administrator");
 
-  // Remote confirmation: type the email back.
+  // Remote confirmation: type the database name and the email back.
   if (remote) {
     if (!isInteractive) {
       console.error("❌ Remote provisioning requires an interactive terminal for confirmation.");
       process.exit(1);
     }
-    const confirmation = await ask(
-      `⚠️  You are about to create a ${role.toUpperCase()} account on a REMOTE database.\n   Type the account email again to confirm: `
-    );
+    console.log(`\n⚠️  You are about to create a ${role.toUpperCase()} account (${email})`);
+    console.log(`   in database "${target.database}" on ${target.hosts.join(", ")} (REMOTE).`);
+    const dbConfirmation = await ask(`   Type the database name to confirm: `);
+    if (dbConfirmation !== target.database) {
+      console.error("❌ Database name did not match. Nothing was changed.");
+      process.exit(1);
+    }
+    const confirmation = await ask(`   Type the account email again to confirm: `);
     if (normalizeEmail(confirmation) !== email) {
       console.error("❌ Confirmation did not match. Nothing was changed.");
       process.exit(1);
@@ -300,6 +365,12 @@ async function main() {
       process.exitCode = 2;
       return;
 
+    case "password_reused":
+      console.error("\n❌ That password already belongs to another Admin or Superadmin account.");
+      console.error("   Each privileged account needs its own password. Nothing was changed.");
+      process.exitCode = 1;
+      return;
+
     case "superadmin_exists":
       console.log(`\n⚠️  ${result.count} superadmin account(s) already exist. Nothing was changed.`);
       console.log("   Run with --list to see them. To deliberately add another superadmin, re-run with --additional-superadmin.");
@@ -329,7 +400,7 @@ async function main() {
 
 main()
   .catch((error: Error) => {
-    console.error(`❌ ${error.message}`);
+    console.error(`❌ ${redact(error?.message || String(error))}`);
     process.exitCode = 1;
   })
   .finally(async () => {

@@ -1,11 +1,21 @@
 /**
  * NOTARI 2.0 — Admin / Superadmin Provisioning & Role Enforcement Tests
  *
- * Runs against the MongoDB in MONGODB_URI (use a disposable local/test database —
- * the script refuses non-local URIs). Exercises the real code paths:
+ * Isolation rules (enforced before connecting):
+ *  - MONGODB_URI is read from the process environment only. .env.local is NOT
+ *    loaded, so a production URI kept there for provisioning can never be picked up.
+ *  - The database name must contain "test" (e.g. notari_test).
+ *  - The host must be localhost/127.0.0.1, unless NOTARI_TEST_REMOTE_DB_CONFIRM is
+ *    set to exactly "<host>/<database>" of a dedicated, separate test cluster.
+ *  - Only records whose email starts with "test_privprov_" are created or deleted,
+ *    and the run asserts that every other user record is untouched.
+ *
+ * Exercises the real code paths:
  *  - provisionPrivilegedAccount / verifyProvisionedAccount (src/lib/auth/provisioning.ts)
  *  - authenticateWithPassword portal enforcement (src/lib/auth/auth.ts)
  *  - middleware authorized() route matrix (src/lib/auth/auth.config.ts)
+ *  - verifyRoleInDb, the database check behind requireAdmin/requireSuperadmin and
+ *    the admin/superadmin page guards (src/lib/auth/rbac.ts)
  *
  * Usage: MONGODB_URI=mongodb://127.0.0.1:27017/notari_test npx tsx src/scripts/test-privileged-provisioning.ts
  */
@@ -27,6 +37,7 @@ import {
   EmailNotVerifiedError,
 } from "../lib/auth/auth";
 import { authConfig } from "../lib/auth/auth.config";
+import { verifyRoleInDb, isActiveAdminInDb, ForbiddenError } from "../lib/auth/rbac";
 
 const PREFIX = "test_privprov_";
 const ADMIN_EMAIL = `${PREFIX}admin@notari-test.local`;
@@ -74,15 +85,39 @@ function route(path: string, user: { role: string; isOrganizer?: boolean } | nul
   return result === true ? "allow" : "deny";
 }
 
+/** Returns an error message if the URI is not an acceptable disposable test database. */
+function checkTestDatabase(uri: string): string | null {
+  const match = /^(mongodb(?:\+srv)?):\/\/(?:.*@)?([^/?]+)\/([^?]+)/.exec(uri.trim());
+  if (!match) return "MONGODB_URI must be a mongodb:// URI that names a database, e.g. mongodb://127.0.0.1:27017/notari_test";
+  const [, scheme, hosts, database] = match;
+  if (!/test/i.test(database)) return `Database name "${database}" must contain "test".`;
+  const local =
+    scheme === "mongodb" &&
+    hosts.split(",").every((h) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(h.trim()));
+  if (local) return null;
+  if (process.env.NOTARI_TEST_REMOTE_DB_CONFIRM === `${hosts}/${database}`) return null;
+  return `Non-local host. Only a dedicated test cluster may be used, by setting NOTARI_TEST_REMOTE_DB_CONFIRM to exactly "<host>/<database>".`;
+}
+
+const TEST_EMAIL_FILTER = { email: { $regex: `^${PREFIX}`, $options: "i" } };
+const NON_TEST_FILTER = { email: { $not: new RegExp(`^${PREFIX}`, "i") } };
+
+async function fingerprintNonTestUsers(): Promise<string> {
+  const docs = await User.find(NON_TEST_FILTER).select("+password").sort({ _id: 1 }).lean();
+  return JSON.stringify(docs.map((d) => [String(d._id), d.email, d.role, d.status, d.password, String(d.updatedAt)]));
+}
+
 async function run() {
   const uri = process.env.MONGODB_URI || "";
-  if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(uri)) {
-    console.error("Refusing to run: MONGODB_URI must point at a local disposable database.");
+  const problem = checkTestDatabase(uri);
+  if (problem) {
+    console.error(`Refusing to run: ${problem}`);
     process.exit(1);
   }
   await mongoose.connect(uri, { bufferCommands: false, serverSelectionTimeoutMS: 5000 });
   await User.init();
-  await User.deleteMany({ email: { $regex: `^${PREFIX}` } });
+  await User.deleteMany(TEST_EMAIL_FILTER);
+  const nonTestBefore = await fingerprintNonTestUsers();
 
   try {
     console.log("\n--- 1. Password & input validation ---");
@@ -128,6 +163,19 @@ async function run() {
     const secondSuper = await provisionPrivilegedAccount({ role: USER_ROLES.SUPERADMIN, email: `${PREFIX}super2@notari-test.local`, name: "Second", password: "Another#Owner42Vault" });
     assert(secondSuper.status === "superadmin_exists", "Second superadmin blocked without explicit --additional-superadmin");
 
+    const upperDupe = await provisionPrivilegedAccount({ role: USER_ROLES.ADMIN, email: ADMIN_EMAIL.toUpperCase(), name: "Upper", password: "Different#Pass2026zz" });
+    assert(upperDupe.status === "exists", "Duplicate check is case-insensitive (UPPERCASE email reports 'exists')");
+    // A record written outside Mongoose with mixed-case email (schema lowercasing bypassed).
+    const legacyMixed = `${PREFIX}Legacy.Mixed@Notari-Test.local`;
+    await User.collection.insertOne({ name: "Legacy Mixed", email: legacyMixed, role: USER_ROLES.STUDENT, createdAt: new Date(), updatedAt: new Date() });
+    const mixedDupe = await provisionPrivilegedAccount({ role: USER_ROLES.ADMIN, email: legacyMixed.toLowerCase(), name: "Mixed", password: "Different#Pass2026zz" });
+    assert(mixedDupe.status === "exists", "Mixed-case legacy record is detected as an existing account");
+    assert((await User.collection.countDocuments({ email: { $regex: `^${PREFIX}legacy\\.mixed@`, $options: "i" } })) === 1, "No duplicate created beside the mixed-case record");
+
+    const reused = await provisionPrivilegedAccount({ role: USER_ROLES.ADMIN, email: `${PREFIX}admin2@notari-test.local`, name: "Reuse", password: SUPER_PW });
+    assert(reused.status === "password_reused", "Admin cannot reuse the Superadmin's password");
+    assert((await User.countDocuments({ email: `${PREFIX}admin2@notari-test.local` })) === 0, "Rejected password reuse creates nothing");
+
     console.log("\n--- 5. Portal enforcement (server-side, DB role) ---");
     const adminOk = await authenticateWithPassword(ADMIN_EMAIL, ADMIN_PW, undefined, LOGIN_PORTALS.ADMIN);
     assert(adminOk.role === USER_ROLES.ADMIN, "Admin signs in on the Admin portal");
@@ -154,7 +202,38 @@ async function run() {
     assert(isGeneric(await loginError(ADMIN_EMAIL, "Wrong#Password2026x", LOGIN_PORTALS.ADMIN)), "Suspension is not revealed without the correct password");
     await User.updateOne({ email: ADMIN_EMAIL }, { $set: { status: "active" } });
 
-    console.log("\n--- 7. Route protection matrix (middleware authorized()) ---");
+    console.log("\n--- 7. Server-side DB role verification (APIs + page guards) ---");
+    const adminId = String((await User.findOne({ email: ADMIN_EMAIL }).lean())!._id);
+    const superId = String((await User.findOne({ email: SUPER_EMAIL }).lean())!._id);
+    const studentId = String((await User.findOne({ email: STUDENT_EMAIL }).lean())!._id);
+    const organizerId = String((await User.findOne({ email: ORGANIZER_EMAIL }).lean())!._id);
+    const ADMIN_SET = [USER_ROLES.ADMIN, USER_ROLES.SUPERADMIN];
+    const SUPER_SET = [USER_ROLES.SUPERADMIN];
+    const rejects = async (fn: () => Promise<unknown>) => {
+      try { await fn(); return false; } catch (e) { return e instanceof ForbiddenError; }
+    };
+    assert((await verifyRoleInDb(adminId, ADMIN_SET)) === USER_ROLES.ADMIN, "requireAdmin: admin allowed");
+    assert((await verifyRoleInDb(superId, ADMIN_SET)) === USER_ROLES.SUPERADMIN, "requireAdmin: superadmin allowed (keeps Admin capability)");
+    assert(await rejects(() => verifyRoleInDb(adminId, SUPER_SET)), "requireSuperadmin: admin forbidden (Financial, Users & roles APIs)");
+    assert((await verifyRoleInDb(superId, SUPER_SET)) === USER_ROLES.SUPERADMIN, "requireSuperadmin: superadmin allowed");
+    assert(await rejects(() => verifyRoleInDb(studentId, ADMIN_SET)), "requireAdmin: student forbidden");
+    assert(await rejects(() => verifyRoleInDb(organizerId, ADMIN_SET)), "requireAdmin: organizer forbidden");
+    assert(await rejects(() => verifyRoleInDb(organizerId, SUPER_SET)), "requireSuperadmin: organizer forbidden");
+    assert(await rejects(() => verifyRoleInDb(new mongoose.Types.ObjectId().toString(), ADMIN_SET)), "requireAdmin: deleted/unknown user forbidden");
+    assert((await isActiveAdminInDb(adminId)) && !(await isActiveAdminInDb(studentId)), "isActiveAdminInDb: admin true, student false");
+
+    await User.updateOne({ _id: superId }, { $set: { status: "suspended" } });
+    assert(await rejects(() => verifyRoleInDb(superId, SUPER_SET)), "Suspended superadmin forbidden even with a valid session");
+    await User.updateOne({ _id: superId }, { $set: { status: "active" } });
+    await User.updateOne({ _id: adminId }, { $set: { status: "suspended" } });
+    assert(!(await isActiveAdminInDb(adminId)), "Suspended admin fails the inline API check");
+    await User.updateOne({ _id: adminId }, { $set: { status: "active" } });
+    // Stale JWT: session still says superadmin, DB role is now admin → DB wins.
+    await User.updateOne({ _id: superId }, { $set: { role: USER_ROLES.ADMIN } });
+    assert(await rejects(() => verifyRoleInDb(superId, SUPER_SET)), "Demoted superadmin loses Superadmin access despite stale JWT role");
+    await User.updateOne({ _id: superId }, { $set: { role: USER_ROLES.SUPERADMIN } });
+
+    console.log("\n--- 8. Route protection matrix (middleware authorized()) ---");
     const A = { role: USER_ROLES.ADMIN };
     const S = { role: USER_ROLES.SUPERADMIN };
     const ST = { role: USER_ROLES.STUDENT };
@@ -190,8 +269,13 @@ async function run() {
       const actual = route(path, user);
       assert(actual === expected, `${user ? user.role : "anonymous"} → ${path} = ${expected}`, `got ${actual}`);
     }
+
+    console.log("\n--- 9. Isolation ---");
+    assert((await fingerprintNonTestUsers()) === nonTestBefore, "No non-test user record was created, modified or deleted");
   } finally {
-    await User.deleteMany({ email: { $regex: `^${PREFIX}` } });
+    await User.deleteMany(TEST_EMAIL_FILTER);
+    const leftovers = await User.countDocuments(TEST_EMAIL_FILTER);
+    assert(leftovers === 0, "Cleanup removed every test record", `${leftovers} left`);
     await mongoose.disconnect();
   }
 

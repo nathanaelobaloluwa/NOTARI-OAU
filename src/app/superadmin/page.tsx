@@ -1,12 +1,11 @@
 import React from "react";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { Metadata } from "next";
 import { DollarSign, UserCheck, LayoutDashboard, ShieldCheck, Users } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
-import { requireSuperadmin } from "@/lib/auth/rbac";
+import { guardSuperadminPage } from "@/lib/auth/page-guards";
 import { USER_ROLES } from "@/constants/roles";
 
 export const metadata: Metadata = {
@@ -39,11 +38,7 @@ const CONSOLE_AREAS = [
 export default async function SuperadminConsolePage() {
   // Defense in depth: middleware already restricts /superadmin, but re-verify the
   // role and active status against the database before rendering anything.
-  try {
-    await requireSuperadmin();
-  } catch {
-    redirect("/login/superadmin");
-  }
+  await guardSuperadminPage();
 
   await connectToDatabase();
   const [superadminCount, adminCount, suspendedCount, totalUsers] = await Promise.all([

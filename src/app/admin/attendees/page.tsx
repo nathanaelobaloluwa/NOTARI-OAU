@@ -1,4 +1,5 @@
 import React from "react";
+import { guardAdminPage } from "@/lib/auth/page-guards";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +19,7 @@ interface AdminAttendeesPageProps {
 }
 
 export default async function AdminAttendeesPage({ searchParams }: AdminAttendeesPageProps) {
+  await guardAdminPage();
   await connectToDatabase();
   const resolved = await searchParams;
 

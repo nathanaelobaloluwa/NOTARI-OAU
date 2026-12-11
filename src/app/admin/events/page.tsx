@@ -1,4 +1,5 @@
 import React from "react";
+import { guardAdminPage } from "@/lib/auth/page-guards";
 import Link from "next/link";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ interface AdminEventsPageProps {
 }
 
 export default async function AdminEventsManagementPage({ searchParams }: AdminEventsPageProps) {
+  await guardAdminPage();
   await connectToDatabase();
   const resolved = await searchParams;
 

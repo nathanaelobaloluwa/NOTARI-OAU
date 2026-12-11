@@ -97,12 +97,27 @@ export function PortalLoginForm({ portal }: { portal: LoginPortal }) {
         return;
       }
 
-      toast.success("Welcome back!", { description: "Signed in to NOTARI." });
-
-      // Destination comes from the server-issued session role, never from the portal choice.
+      // Destination comes from the server-issued session (set from the database at
+      // sign-in), never from the tab choice. The organizer portal re-checks it server-side.
       const session = await getSession();
       const user = session?.user as { role?: string; isOrganizer?: boolean } | undefined;
-      router.push(callbackUrl || dashboardPathForRole(user?.role, Boolean(user?.isOrganizer)));
+      const isApprovedOrganizer = Boolean(user?.isOrganizer);
+
+      if (!isStaffPortal && memberTab === "organizer" && !isApprovedOrganizer) {
+        // Signed in as a student, but not an approved organizer: explain why on the
+        // Student Dashboard (it shows the application status and the apply link).
+        toast.info("Signed in as a student", {
+          description: "This account doesn't have approved organizer access yet.",
+        });
+        router.push("/student?organizer=not-approved");
+        router.refresh();
+        return;
+      }
+
+      toast.success("Welcome back!", { description: "Signed in to NOTARI." });
+      const destination =
+        !isStaffPortal && memberTab === "organizer" ? "/organizer" : dashboardPathForRole(user?.role, isApprovedOrganizer);
+      router.push(callbackUrl || destination);
       router.refresh();
     } catch (err) {
       console.error("Login network error:", err);
@@ -144,7 +159,8 @@ export function PortalLoginForm({ portal }: { portal: LoginPortal }) {
         </div>
       )}
 
-      {/* Student / Organizer context tabs (cosmetic; role always comes from the database) */}
+      {/* Student / Organizer tabs. Choosing Organizer never grants access: after sign-in,
+          approved organizers go to /organizer and everyone else gets an explanation. */}
       {!isStaffPortal && (
         <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-6">
           {(["student", "organizer"] as MemberTab[]).map((tab) => (

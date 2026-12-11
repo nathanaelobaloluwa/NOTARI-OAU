@@ -16,7 +16,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const userWithProfile = await requireApprovedOrganizer(true);
+    const userWithProfile = await requireApprovedOrganizer();
     const { id } = await params;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {

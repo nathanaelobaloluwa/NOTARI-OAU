@@ -12,6 +12,7 @@
     "provision:account": "tsx src/scripts/provision-account.ts",
     "test:privileged": "tsx src/scripts/test-privileged-provisioning.ts",
     "test:admin-management": "tsx src/scripts/test-admin-management.ts",
+    "test:registration": "tsx src/scripts/test-registration-no-verification.ts",
     "test:foundation": "tsx src/scripts/test-foundation.ts",
     "test:e2e": "tsx src/scripts/test-e2e-auth.ts",
     "test:e2e:legacy-login": "tsx src/scripts/test-legacy-direct-login.ts",

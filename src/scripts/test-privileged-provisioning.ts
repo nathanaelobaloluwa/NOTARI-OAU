@@ -34,7 +34,6 @@ import {
   authenticateWithPassword,
   AccountSuspendedError,
   WrongPortalError,
-  EmailNotVerifiedError,
 } from "../lib/auth/auth";
 import { authConfig } from "../lib/auth/auth.config";
 import { verifyRoleInDb, isActiveAdminInDb, ForbiddenError } from "../lib/auth/rbac";
@@ -178,7 +177,7 @@ async function run() {
 
     const wrongPw = await loginError(ADMIN_EMAIL, "Wrong#Password2026x", LOGIN_PORTALS.ADMIN);
     const noUser = await loginError(`${PREFIX}nobody@notari-test.local`, ADMIN_PW, LOGIN_PORTALS.ADMIN);
-    const isGeneric = (e: unknown) => e instanceof CredentialsSignin && !(e instanceof WrongPortalError) && !(e instanceof AccountSuspendedError) && !(e instanceof EmailNotVerifiedError);
+    const isGeneric = (e: unknown) => e instanceof CredentialsSignin && !(e instanceof WrongPortalError) && !(e instanceof AccountSuspendedError);
     assert(isGeneric(wrongPw) && isGeneric(noUser), "Wrong password and unknown email give the same generic error (no account enumeration)");
     const wrongPwOtherPortal = await loginError(ADMIN_EMAIL, "Wrong#Password2026x", LOGIN_PORTALS.SUPERADMIN);
     assert(isGeneric(wrongPwOtherPortal), "Wrong password on another portal does not reveal the account's role");

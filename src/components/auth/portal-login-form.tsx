@@ -85,14 +85,6 @@ export function PortalLoginForm({ portal }: { portal: LoginPortal }) {
       });
 
       if (!res || res.error) {
-        if (res?.code === "EmailNotVerified") {
-          toast.warning("Verification Required", {
-            description: "Please verify your email address before signing in.",
-          });
-          router.push(`/verify-email?${new URLSearchParams({ email: normalizedEmail, sent: "1" })}`);
-          return;
-        }
-
         const msg =
           res?.code === "AccountSuspended"
             ? "This account has been suspended. Please contact NOTARI administration."
@@ -141,7 +133,7 @@ export function PortalLoginForm({ portal }: { portal: LoginPortal }) {
       {registered && !isStaffPortal && (
         <div className="mb-5 p-3 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-2.5 text-xs text-emerald-800">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-          <span>Account created successfully! Please enter your email and password to log in.</span>
+          <span>Your NOTARI account has been created successfully. Sign in with your email and password.</span>
         </div>
       )}
 

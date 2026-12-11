@@ -2,18 +2,16 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { OAU_FACULTIES, formatFacultyLabel } from "@/constants/oau";
-import { User, Mail, Lock, Building, AlertCircle, Info } from "lucide-react";
+import { User, Mail, Lock, Building, AlertCircle, Info, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NotariLoader } from "@/components/shared/notari-loader";
 import { toast } from "@/lib/toast";
 
 export default function RegisterPage() {
-  const router = useRouter();
   const [accountType, setAccountType] = useState<"student" | "organizer">("student");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -23,6 +21,7 @@ export default function RegisterPage() {
   const [orgName, setOrgName] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ message: string; email: string; organizer: boolean } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,49 +46,32 @@ export default function RegisterPage() {
       const data = await res.json();
 
       if (!res.ok) {
+        // Validation errors arrive as { field: [messages] }; show the first specific message.
+        const firstFieldError =
+          data?.errors && typeof data.errors === "object"
+            ? (Object.values(data.errors as Record<string, string[]>)[0]?.[0] as string | undefined)
+            : undefined;
         const errorMsg =
-          data?.message || (data?.errors && typeof data.errors === "string" ? data.errors : "Registration failed. Please check your inputs.");
+          firstFieldError ||
+          data?.message ||
+          (typeof data?.errors === "string" ? data.errors : "Registration failed. Please check your inputs.");
         setErrorMessage(errorMsg);
         toast.error("Registration could not be completed", { description: errorMsg });
         setIsLoading(false);
         return;
       }
 
-      // Check if registration requires OTP email verification
-      if (data?.data?.requireVerification) {
-        const emailSent = data?.data?.emailSent !== false;
-        if (typeof window !== "undefined" && data?.data?.pendingVerificationToken) {
-          sessionStorage.setItem(
-            "notari_pending_verification_token",
-            data.data.pendingVerificationToken
-          );
-        }
-
-        if (emailSent) {
-          toast.success("Account created successfully!", {
-            description: "We've sent a 6-digit verification code to your email.",
-          });
-        } else {
-          toast.error("Verification email could not be delivered", {
-            description:
-              "Your account was created, but we couldn't send the code right now. You can retry on the next screen.",
-          });
-        }
-
-        const query = new URLSearchParams({
-          email: payload.email,
-          sent: emailSent ? "1" : "0",
-        });
-        if (!emailSent && data?.data?.deliveryError) {
-          query.set("deliveryError", data.data.deliveryError);
-        }
-        router.push(`/verify-email?${query.toString()}`);
-        return;
-      }
-
-      // Fallback: Direct redirect to login with confirmation
-      toast.success("Account registered successfully! Please log in.");
-      router.push("/login?registered=true");
+      // Account created. Email verification is not required: the user can sign in now.
+      toast.success("Account created", { description: "You can now sign in to NOTARI." });
+      setCreated({
+        message:
+          data?.message ||
+          "Your NOTARI account has been created successfully. You can now sign in.",
+        email: payload.email,
+        organizer: accountType === "organizer",
+      });
+      setPassword("");
+      setIsLoading(false);
     } catch (err) {
       console.error("Registration error:", err);
       const networkMsg = "Network error during registration. Please verify your connection.";
@@ -98,6 +80,37 @@ export default function RegisterPage() {
       setIsLoading(false);
     }
   };
+
+  if (created) {
+    return (
+      <Card className="p-5 sm:p-8 border-slate-200/80 shadow-lg bg-white rounded-2xl">
+        <div className="flex flex-col items-center text-center gap-4 py-4">
+          <div className="w-14 h-14 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center">
+            <CheckCircle2 className="w-7 h-7 text-emerald-600" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-notari-dark">Account created</h1>
+            <p className="text-sm text-slate-600 max-w-sm">{created.message}</p>
+            <p className="text-xs text-slate-500">
+              Signed up as <strong>{created.email}</strong>
+            </p>
+          </div>
+          {created.organizer && (
+            <div className="w-full p-3 rounded-xl bg-purple-50 border border-purple-200/80 flex items-start gap-2.5 text-left text-xs text-purple-800">
+              <Info className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
+              <span>
+                To become a campus organizer, sign in and submit an organizer application from your dashboard.
+                Organizer access is granted only after NOTARI administrators approve it.
+              </span>
+            </div>
+          )}
+          <Link href="/login?registered=true" className="w-full">
+            <Button className="w-full min-h-[44px] rounded-xl font-semibold">Continue to sign in</Button>
+          </Link>
+        </div>
+      </Card>
+    );
+  }
 
   return (
     <Card className="p-5 sm:p-8 border-slate-200/80 shadow-lg bg-white rounded-2xl">

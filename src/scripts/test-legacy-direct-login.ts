@@ -8,8 +8,10 @@
  *    immediately: no registration verification, no login OTP challenge whatsoever.
  *  - A newly registered account that has completed registration email verification
  *    also logs in directly with email + password (no login OTP).
- *  - A newly registered, still-unverified account is rejected with EmailNotVerifiedError
- *    (never silently authenticated, never OTP-challenged on login).
+ *  - A newly registered account whose email was never verified ALSO signs in directly
+ *    (email verification is not currently required), with isVerified left false and
+ *    no verification code or email issued.
+ *  - Signing in never modifies an account's verification state.
  *  - Incorrect passwords are rejected.
  *  - Suspended accounts remain blocked despite the OTP exemption.
  */
@@ -23,11 +25,8 @@ import { Otp } from "../models/Otp";
 import { USER_ROLES, LOGIN_PORTALS } from "../constants/roles";
 import { EMAIL_VERIFICATION_CUTOFF } from "../lib/auth/legacy-verification";
 import { setEmailMockHandler } from "../lib/email/client";
-import {
-  authenticateWithPassword,
-  EmailNotVerifiedError,
-  AccountSuspendedError,
-} from "../lib/auth/auth";
+import { authenticateWithPassword, AccountSuspendedError } from "../lib/auth/auth";
+import { checkTestDatabase } from "./lib/test-db-guard";
 import { CredentialsSignin } from "next-auth";
 
 function loadLocalEnv() {
@@ -81,6 +80,13 @@ async function runDirectLoginTests() {
   console.log("🔍 NOTARI 2.0: DIRECT LOGIN E2E TEST (authenticateWithPassword, no OTP)");
   console.log("================================================================================\n");
 
+  const dbProblem = checkTestDatabase(MONGODB_URI);
+  if (dbProblem) {
+    console.error(`Refusing to run: ${dbProblem}`);
+    process.exitCode = 1;
+    return;
+  }
+
   let isConnected = false;
   try {
     await mongoose.connect(MONGODB_URI, { bufferCommands: false, serverSelectionTimeoutMS: 3000 });
@@ -132,7 +138,7 @@ async function runDirectLoginTests() {
       assert(sessionUser !== null && sessionUser.role === fixture.role, `${fixture.label}: direct login succeeds with correct role`);
 
       const refreshed = await User.findOne({ email: fixture.email });
-      assert(refreshed?.isVerified === true, `${fixture.label}: isVerified auto-set true in DB (grandfathered)`);
+      assert(refreshed?.isVerified === false, `${fixture.label}: login does not modify the stored verification state`);
 
       const loginOtpIssued = await Otp.findOne({ email: fixture.email, purpose: "login" });
       assert(loginOtpIssued === null, `${fixture.label}: no login OTP record was ever created`);
@@ -159,9 +165,13 @@ async function runDirectLoginTests() {
     const verifiedLoginOtp = await Otp.findOne({ email: verifiedNewEmail, purpose: "login" });
     assert(verifiedLoginOtp === null, "Verified post-cutoff account: no login OTP record was ever created");
 
-    console.log("\n--- 3. Newly Registered, Unverified Account: Rejected (Registration Verification Required) ---");
+    console.log("\n--- 3. Newly Registered, Unverified Account: Signs In (Verification Not Required) ---");
 
-    setEmailMockHandler(async () => ({ success: true, id: "mock_ok", provider: "mock" }));
+    let emailsSent = 0;
+    setEmailMockHandler(async () => {
+      emailsSent++;
+      return { success: true, id: "mock_ok", provider: "mock" };
+    });
 
     const unverifiedNewEmail = `${TEST_PREFIX}unverifiednew@oauife.edu.ng`;
     await insertRawUser({
@@ -175,19 +185,15 @@ async function runDirectLoginTests() {
       updatedAt: postCutoffDate,
     });
 
-    let unverifiedError: unknown = null;
-    try {
-      await authenticateWithPassword(unverifiedNewEmail, TEST_PASSWORD);
-    } catch (err) {
-      unverifiedError = err;
-    }
-    assert(unverifiedError instanceof EmailNotVerifiedError, "Unverified new account: login rejected with EmailNotVerifiedError");
+    const unverifiedSession = await authenticateWithPassword(unverifiedNewEmail, TEST_PASSWORD);
+    assert(unverifiedSession?.role === USER_ROLES.STUDENT, "Unverified new account: signs in directly with email + password");
 
     const stillUnverified = await User.findOne({ email: unverifiedNewEmail });
-    assert(stillUnverified?.isVerified === false, "Unverified new account: isVerified remains false (never silently authenticated)");
+    assert(stillUnverified?.isVerified === false, "Unverified new account: isVerified stays false (never falsely marked verified)");
 
-    const freshRegOtp = await Otp.findOne({ email: unverifiedNewEmail, purpose: "registration" });
-    assert(freshRegOtp !== null, "Unverified new account: a fresh registration verification code was issued");
+    const freshRegOtp = await Otp.findOne({ email: unverifiedNewEmail });
+    assert(freshRegOtp === null, "Unverified new account: no verification code was created");
+    assert(emailsSent === 0, "Unverified new account: no email was sent during sign-in");
 
     setEmailMockHandler(null);
 
@@ -201,7 +207,7 @@ async function runDirectLoginTests() {
       wrongPassError = err;
     }
     assert(
-      wrongPassError instanceof CredentialsSignin && !(wrongPassError instanceof EmailNotVerifiedError) && !(wrongPassError instanceof AccountSuspendedError),
+      wrongPassError instanceof CredentialsSignin && !(wrongPassError instanceof AccountSuspendedError),
       "Legacy account: incorrect password rejected with generic CredentialsSignin"
     );
 

@@ -1,5 +1,20 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — paid ticketing & Paystack integration test (npm run test:e2e:payments)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable, or when a live
+ * Paystack key or an email key is set. Paystack is replaced by a mock; no
+ * request leaves this machine. Suite 3 runs releaseExpiredReservations(),
+ * which sweeps every expired reservation in the test database.
+ *
+ * Creates, and deletes before and after the run (also when it fails), only:
+ * users whose email starts with "test_e2epay_", events whose slug starts with
+ * "test-e2epay-", the tickets, bookings, payments, ledger entries,
+ * notifications, email outbox records and organizer profiles belonging to
+ * them, and payments/bookings with the test-only reference prefixes below.
+ */
 import crypto from "crypto";
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
@@ -9,6 +24,9 @@ import { Booking } from "../models/Booking";
 import { Ticket } from "../models/Ticket";
 import { Payment, PAYMENT_STATUS } from "../models/Payment";
 import { OrganizerProfile } from "../models/OrganizerProfile";
+import { FinancialLedger } from "../models/FinancialLedger";
+import { Notification } from "../models/Notification";
+import { EmailDelivery } from "../models/EmailDelivery";
 import { USER_ROLES, ORGANIZER_STATUS } from "../constants/roles";
 import { EVENT_STATUS, EVENT_CATEGORIES } from "../constants/oau";
 import { PaystackService, PaystackVerifyResponse } from "../lib/payments/paystack";
@@ -20,37 +38,48 @@ import {
 import { processPaidCheckoutInitialization } from "../lib/payments/checkout";
 import { fulfillVerifiedPayment } from "../lib/payments/fulfillment";
 import { TicketSecurityService } from "../lib/tickets/qr";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
 const TEST_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || "sk_test_mock_paystack_secret_key_12345";
 process.env.PAYSTACK_SECRET_KEY = TEST_SECRET_KEY;
+
+/** Every user this test creates has an email starting with this prefix. */
+const TEST_EMAIL_PREFIX = "test_e2epay_";
+const TEST_EMAIL_PATTERN = new RegExp(`^${TEST_EMAIL_PREFIX}`);
+/** Every event this test creates has a slug starting with this prefix. */
+const TEST_SLUG_PREFIX = "test-e2epay-";
+const TEST_SLUG_PATTERN = new RegExp(`^${TEST_SLUG_PREFIX}`);
+/**
+ * References this test writes directly. Real ones are NOT-PAY-<yyyymmdd>-...
+ * and NOT-<year>-..., so these patterns never match them.
+ */
+const TEST_PAYMENT_REF_PATTERN = /^NOT-PAY-(TEST|EXPIRED|LATE|TAMPERED)/;
+const TEST_BOOKING_REF_PATTERN = /^NOT-(EXP|LATE|TEST)/;
+
+/**
+ * Deletes this test's records, found only through the prefixes above: test
+ * users and events, everything that belongs to them, and payments/bookings
+ * with the test-only references.
+ */
+async function deleteTestRecords(): Promise<void> {
+  const userIds = await User.distinct("_id", { email: { $regex: TEST_EMAIL_PATTERN } });
+  const eventIds = await Event.distinct("_id", { slug: { $regex: TEST_SLUG_PATTERN } });
+  const belongsToTestData = { $or: [{ userId: { $in: userIds } }, { eventId: { $in: eventIds } }] };
+
+  await Ticket.deleteMany(belongsToTestData);
+  await Booking.deleteMany(belongsToTestData);
+  await Payment.deleteMany(belongsToTestData);
+  await FinancialLedger.deleteMany(belongsToTestData);
+  await Payment.deleteMany({ paymentReference: { $regex: TEST_PAYMENT_REF_PATTERN } });
+  await Booking.deleteMany({ bookingReference: { $regex: TEST_BOOKING_REF_PATTERN } });
+  await Notification.deleteMany({ userId: { $in: userIds } });
+  await EmailDelivery.deleteMany({
+    $or: [{ userId: { $in: userIds } }, { recipient: { $regex: TEST_EMAIL_PATTERN } }],
+  });
+  await OrganizerProfile.deleteMany({ userId: { $in: userIds } });
+  await Event.deleteMany({ _id: { $in: eventIds }, slug: { $regex: TEST_SLUG_PATTERN } });
+  await User.deleteMany({ _id: { $in: userIds }, email: { $regex: TEST_EMAIL_PATTERN } });
+}
 
 let passed = 0;
 let failed = 0;
@@ -70,16 +99,9 @@ async function runPaymentsE2E() {
   console.log("💳 NOTARI 2.0: END-TO-END PAID TICKETING & PAYSTACK INTEGRATION AUDIT (PHASE 5.3)");
   console.log("================================================================================\n");
 
-  console.log(`🔌 Target MongoDB: ${MONGODB_URI.replace(/\/\/[^@]+@/, "//***:***@")}`);
-
-  let isConnected = false;
-  try {
-    await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
-    isConnected = true;
-    console.log(" Connected to MongoDB successfully.\n");
-  } catch (err) {
-    console.warn("⚠️  Could not connect to MongoDB. Running offline tests only.", err);
-  }
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  // (There is no offline mode: a run without the database must not pass.)
+  await connectTestDatabaseOrExit("test:e2e:payments", { serverSelectionTimeoutMS: 5000 });
 
   // Set up mock handler for Paystack API calls during tests
   PaystackService.setMockFetchHandler(async (url: string, init?: RequestInit) => {
@@ -157,26 +179,16 @@ async function runPaymentsE2E() {
       "Null webhook signature safely rejected"
     );
 
-    if (!isConnected) {
-      console.log("\n⚠️ Offline mode: skipping database tests.");
-      return;
-    }
-
     // Clean up any stale records from previous interrupted tests
-    await Payment.deleteMany({
-      paymentReference: { $regex: "^NOT-PAY-(TEST|EXPIRED|LATE|TAMPERED)" },
-    });
-    await Booking.deleteMany({
-      bookingReference: { $regex: "^NOT-(EXP|LATE|TEST)" },
-    });
+    await deleteTestRecords();
 
     // =========================================================================
     // Setup Test Fixtures in Database
     // =========================================================================
     const timestamp = Date.now();
-    const testStudentEmail = `student.pay.${timestamp}@notari.oau.edu.ng`;
-    const testOrganizerEmail = `organizer.pay.${timestamp}@notari.oau.edu.ng`;
-    const testOtherOrganizerEmail = `other.organizer.${timestamp}@notari.oau.edu.ng`;
+    const testStudentEmail = `${TEST_EMAIL_PREFIX}student_${timestamp}@notari.oau.edu.ng`;
+    const testOrganizerEmail = `${TEST_EMAIL_PREFIX}organizer_${timestamp}@notari.oau.edu.ng`;
+    const testOtherOrganizerEmail = `${TEST_EMAIL_PREFIX}other_organizer_${timestamp}@notari.oau.edu.ng`;
     const passwordHash = await bcrypt.hash("Password123#", 10);
 
     const studentUser = await User.create({
@@ -239,7 +251,7 @@ async function runPaymentsE2E() {
     // Create a published event with paid and free ticket tiers
     const paidEvent = await Event.create({
       title: `OAU Annual Tech & FinTech Gala ${timestamp}`,
-      slug: `oau-fintech-gala-${timestamp}`,
+      slug: `${TEST_SLUG_PREFIX}fintech-gala-${timestamp}`,
       description: "Premier OAU financial technology summit featuring industry leaders and workshops.",
       organizerId: organizerProfile._id,
       organizerName: organizerProfile.organizationName,
@@ -680,30 +692,20 @@ async function runPaymentsE2E() {
 
     assert(organizer1Payments.length > 0, "Organizer 1 has recorded event transactions");
     assert(organizer2Payments.length === 0, "Organizer 2 has zero transactions (isolated ledger)");
-
-    // Clean up any stale test records from prior runs
-    await Payment.deleteMany({
-      paymentReference: { $regex: "^NOT-PAY-(TEST|EXPIRED|LATE|TAMPERED)" },
-    });
-    await Booking.deleteMany({
-      bookingReference: { $regex: "^NOT-(EXP|LATE|TEST)" },
-    });
-    await Event.deleteOne({ _id: paidEvent._id });
-    await Booking.deleteMany({ userId: studentUser._id });
-    await Ticket.deleteMany({ userId: studentUser._id });
-    await Payment.deleteMany({ userId: studentUser._id });
-    await OrganizerProfile.deleteMany({ _id: { $in: [organizerProfile._id, otherOrganizerProfile._id] } });
-    await User.deleteMany({ _id: { $in: [studentUser._id, organizerUser._id, otherOrganizerUser._id] } });
-
-    console.log("🧹 Cleaned up temporary test fixtures from database.");
   } catch (testError) {
     console.error("❌ Unexpected test execution error:", testError);
     failed++;
   } finally {
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("\n🔌 Disconnected from MongoDB.");
+    // Runs after failures too, so an interrupted run leaves nothing behind.
+    try {
+      await deleteTestRecords();
+      console.log("🧹 Cleaned up temporary test fixtures from database.");
+    } catch (cleanupError) {
+      console.error("❌ Cleanup of test records failed:", cleanupError);
+      failed++;
     }
+    await mongoose.disconnect();
+    console.log("\n🔌 Disconnected from MongoDB.");
   }
 
   console.log("\n================================================================================");

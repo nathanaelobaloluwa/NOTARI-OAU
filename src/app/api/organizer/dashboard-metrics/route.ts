@@ -9,7 +9,7 @@ import { getOrganizerFinancialSummary } from "@/lib/financial/balance";
 
 export async function GET(req: NextRequest) {
   try {
-    const authResult = await requireApprovedOrganizer(true);
+    const authResult = await requireApprovedOrganizer();
     await connectToDatabase();
 
     const searchParams = req.nextUrl.searchParams;

@@ -9,6 +9,12 @@ import { USER_ROLES, isAdminRole, dashboardPathForRole } from "@/constants/roles
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/shared/status-pill";
+import { OrganizerPortalLink } from "@/components/student/organizer-portal-link";
+import {
+  getOrganizerEligibility,
+  getLatestOrganizerApplicationState,
+  ORGANIZER_ACCESS_EXPLANATIONS,
+} from "@/lib/auth/organizer-eligibility";
 import {
   Calendar,
   Ticket as TicketIcon,
@@ -24,9 +30,15 @@ import {
   Mail,
   ShieldCheck,
   ArrowRight,
+  AlertTriangle,
 } from "lucide-react";
 
-export default async function StudentDashboardPage() {
+export default async function StudentDashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ organizer?: string }>;
+}) {
+  const { organizer: organizerNotice } = await searchParams;
   // 1. Authenticate user server-side
   const session = await auth();
 
@@ -156,11 +168,35 @@ export default async function StudentDashboardPage() {
       .slice(0, 2)
       .toUpperCase() || "ST";
 
+  // Organizer access comes from the database (capability + approved profile +
+  // active account), the same rule the organizer portal and APIs enforce.
+  const organizerEligibility = await getOrganizerEligibility(student._id.toString());
+  const isApprovedOrganizer = organizerEligibility.eligible;
+  const organizerAccessExplanation =
+    !isApprovedOrganizer && organizerNotice === "not-approved"
+      ? ORGANIZER_ACCESS_EXPLANATIONS[await getLatestOrganizerApplicationState(student._id.toString())]
+      : null;
+
   // Next upcoming event (chronologically earliest)
   const nextEvent = upcomingEventsList[0];
 
   return (
     <div className="space-y-8">
+      {organizerAccessExplanation && (
+        <Card role="status" className="p-4 border-amber-200 bg-amber-50 rounded-2xl flex flex-col sm:flex-row sm:items-center gap-3">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+          <div className="flex-1 space-y-0.5">
+            <p className="text-sm font-semibold text-amber-900">Organizer Dashboard not available</p>
+            <p className="text-xs text-amber-800 leading-relaxed">{organizerAccessExplanation}</p>
+          </div>
+          <Link href="/student/organizer-apply">
+            <Button size="sm" variant="outline" className="rounded-xl text-xs font-semibold border-amber-300">
+              Organizer application
+            </Button>
+          </Link>
+        </Card>
+      )}
+
       {/* 1. Welcome Header & Greeting */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -472,7 +508,7 @@ export default async function StudentDashboardPage() {
           </Card>
 
           {/* Organizer Accreditation Banner */}
-          {student.isOrganizer ? (
+          {isApprovedOrganizer ? (
             <Card className="p-5 border-purple-200 bg-gradient-to-br from-purple-50 via-white to-purple-50/50 shadow-xs space-y-3 rounded-2xl">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 bg-purple-100 px-2 py-0.5 rounded-full flex items-center gap-1">
@@ -488,12 +524,9 @@ export default async function StudentDashboardPage() {
                 Access your Organizer Dashboard to publish new events, monitor registrations, and verify tickets.
               </p>
               <div className="pt-1 flex gap-2">
-                <Link href="/organizer" className="flex-1">
-                  <Button size="sm" className="w-full text-xs font-semibold rounded-xl bg-purple-600 hover:bg-purple-700 gap-1.5 shadow-sm">
-                    <span>Organizer Portal</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Button>
-                </Link>
+                <div className="flex-1">
+                  <OrganizerPortalLink />
+                </div>
                 <Link href="/organizer/profile">
                   <Button size="sm" variant="outline" className="text-xs font-semibold rounded-xl border-slate-200">
                     Profile

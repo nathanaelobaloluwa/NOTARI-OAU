@@ -1,5 +1,14 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — gate check-in & secure QR scanning test (npm run test:e2e:check-in)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Creates and
+ * deletes only users whose email starts with "test_e2echk_", events whose
+ * slug starts with "test-e2echk-", and the bookings, tickets and organizer
+ * profiles it created for them.
+ */
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../models/User";
@@ -15,33 +24,14 @@ import {
   getEventCheckInStats,
   getEventAttendees,
 } from "../lib/tickets/check-in";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIdx = trimmed.indexOf("=");
-      if (eqIdx !== -1) {
-        const key = trimmed.slice(0, eqIdx).trim();
-        let val = trimmed.slice(eqIdx + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
+/** Every user this test creates has an email starting with this prefix. */
+const TEST_EMAIL_PREFIX = "test_e2echk_";
+const TEST_EMAIL_PATTERN = new RegExp(`^${TEST_EMAIL_PREFIX}`);
+/** Every event this test creates has a slug starting with this prefix. */
+const TEST_SLUG_PREFIX = "test-e2echk-";
+const TEST_SLUG_PATTERN = new RegExp(`^${TEST_SLUG_PREFIX}`);
 
 let passCount = 0;
 let failCount = 0;
@@ -62,12 +52,8 @@ async function runCheckInE2E() {
   console.log("🎟️ NOTARI 2.0: END-TO-END GATE CHECK-IN & SECURE QR SCANNING AUDIT (PHASE 5.5)");
   console.log("================================================================================\n");
 
-  const mongoUri =
-    process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
-  console.log(`🔌 Target MongoDB: ${mongoUri.replace(/:([^:@]{4})[^:@]*@/, ":***@")}`);
-
-  await mongoose.connect(mongoUri);
-  console.log(" Connected to MongoDB successfully.\n");
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:e2e:check-in");
 
   const runId = Math.random().toString(36).substring(2, 8);
   const passwordHash = await bcrypt.hash("OauStudentPass2026!", 10);
@@ -85,7 +71,7 @@ async function runCheckInE2E() {
     // Organizer 1 (Owner of Event 1)
     const organizerUser = await User.create({
       name: `OAU Tech Club CheckIn ${runId}`,
-      email: `techclub-${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}techclub_${runId}@notari.oau.edu.ng`,
       passwordHash,
       role: USER_ROLES.ORGANIZER,
       isOrganizer: true,
@@ -108,7 +94,7 @@ async function runCheckInE2E() {
     // Organizer 2 (Owner of Event 2)
     const organizerUser2 = await User.create({
       name: `Great Ife Law Society ${runId}`,
-      email: `lawsociety-${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}lawsociety_${runId}@notari.oau.edu.ng`,
       passwordHash,
       role: USER_ROLES.ORGANIZER,
       isOrganizer: true,
@@ -119,7 +105,7 @@ async function runCheckInE2E() {
     // Superadmin User
     const adminUser = await User.create({
       name: `Gate Supervisor Admin ${runId}`,
-      email: `supervisor-${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}supervisor_${runId}@notari.oau.edu.ng`,
       passwordHash,
       role: USER_ROLES.ADMIN,
       isOrganizer: true,
@@ -130,7 +116,7 @@ async function runCheckInE2E() {
     // Regular Student (Unauthorized Operator)
     const regularStudent = await User.create({
       name: `Adeola Attendee ${runId}`,
-      email: `adeola-${runId}@student.oauife.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}adeola_${runId}@student.oauife.edu.ng`,
       passwordHash,
       role: USER_ROLES.STUDENT,
       isOrganizer: false,
@@ -142,7 +128,7 @@ async function runCheckInE2E() {
     const eventTierId1 = new mongoose.Types.ObjectId();
     const event1 = await Event.create({
       title: `Great Ife CodeFest ${runId}`,
-      slug: `great-ife-codefest-${runId}`,
+      slug: `${TEST_SLUG_PREFIX}codefest-${runId}`,
       description: "Annual university hackathon and software festival",
       category: "Tech & Innovation",
       status: EVENT_STATUS.PUBLISHED,
@@ -169,7 +155,7 @@ async function runCheckInE2E() {
     // Event 2 (Law Dinner at Amphitheatre)
     const event2 = await Event.create({
       title: `Great Ife Law Dinner ${runId}`,
-      slug: `great-ife-law-dinner-${runId}`,
+      slug: `${TEST_SLUG_PREFIX}law-dinner-${runId}`,
       description: "Annual law students gala night",
       category: "Social & Entertainment",
       status: EVENT_STATUS.PUBLISHED,
@@ -584,9 +570,9 @@ async function runCheckInE2E() {
     console.log("\n🧹 Cleaning up test fixtures from MongoDB...");
     await Ticket.deleteMany({ _id: { $in: createdTicketIds } });
     await Booking.deleteMany({ _id: { $in: createdBookingIds } });
-    await Event.deleteMany({ _id: { $in: createdEventIds } });
+    await Event.deleteMany({ _id: { $in: createdEventIds }, slug: { $regex: TEST_SLUG_PATTERN } });
     await OrganizerProfile.deleteMany({ userId: { $in: createdUserIds } });
-    await User.deleteMany({ _id: { $in: createdUserIds } });
+    await User.deleteMany({ _id: { $in: createdUserIds }, email: { $regex: TEST_EMAIL_PATTERN } });
     console.log(" Cleaned up test database records.");
     await mongoose.disconnect();
     console.log("🔌 Disconnected from MongoDB.");

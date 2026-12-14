@@ -1,31 +1,17 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — concurrency & integrity audit (npm run test:audit:concurrency)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Suites 1 and 4
+ * need multi-document transactions, so the test database must be a replica
+ * set (a single-node one is enough); on a standalone server they fail.
+ * Creates and deletes only users whose email starts with "audit_concurrent_",
+ * events whose slug starts with "audit-concurrent-", and the bookings and
+ * tickets of those events.
+ */
 import mongoose from "mongoose";
-
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
 import { User } from "../models/User";
 import { Event } from "../models/Event";
 import { Booking } from "../models/Booking";
@@ -33,8 +19,7 @@ import { Ticket } from "../models/Ticket";
 import { USER_ROLES } from "../constants/roles";
 import { EVENT_STATUS, EVENT_CATEGORIES } from "../constants/oau";
 import { processFreeRegistration, ProcessFreeRegistrationResult } from "../lib/bookings/register-free";
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
 let passed = 0;
 let failed = 0;
@@ -54,16 +39,12 @@ async function runConcurrencyAudit() {
   console.log("⚡ NOTARI 2.0: POST-IMPLEMENTATION CONCURRENCY & INTEGRITY AUDIT");
   console.log("================================================================================\n");
 
-  console.log(`🔌 Target MongoDB Atlas: ${MONGODB_URI.replace(/\/\/[^@]+@/, "//***:***@")}`);
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:audit:concurrency", { serverSelectionTimeoutMS: 5000 });
 
-  let isConnected = false;
   const runId = Date.now().toString(36);
 
   try {
-    await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
-    isConnected = true;
-    console.log("✅ Live MongoDB Atlas connection established.\n");
-
     // Clean up any lingering audit records from previous runs
     await User.deleteMany({ email: { $regex: /^audit_concurrent_/ } });
     await Event.deleteMany({ slug: { $regex: /^audit-concurrent-/ } });
@@ -533,10 +514,8 @@ async function runConcurrencyAudit() {
     console.error("❌ Concurrency audit execution error:", error);
     process.exit(1);
   } finally {
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("🔌 Database connection closed.");
-    }
+    await mongoose.disconnect();
+    console.log("🔌 Database connection closed.");
   }
 }
 

@@ -1,5 +1,20 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — financial settlement, payouts & refunds test (npm run test:e2e:financial)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable, or when a live
+ * Paystack key or an email key is set. Paystack is replaced by a mock; no
+ * request leaves this machine. Suite 7 runs syncHistoricalPaymentsToLedger()
+ * and getPlatformReconciliationIssues(), which act on the whole test database.
+ *
+ * Creates, and deletes before and after the run (also when it fails), only:
+ * users whose email starts with "test_e2efin_", events whose slug starts with
+ * "test-e2efin-", and the bookings, tickets, payments, payout accounts, payout
+ * and refund requests, ledger entries, notifications, email outbox records and
+ * organizer profiles belonging to them.
+ */
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../models/User";
@@ -12,6 +27,8 @@ import { PayoutAccount, PAYOUT_ACCOUNT_STATUS, maskAccountNumber } from "../mode
 import { PayoutRequest, PAYOUT_REQUEST_STATUS } from "../models/PayoutRequest";
 import { RefundRequest, REFUND_REQUEST_STATUS } from "../models/RefundRequest";
 import { FinancialLedger, FINANCIAL_ENTRY_TYPES } from "../models/FinancialLedger";
+import { Notification } from "../models/Notification";
+import { EmailDelivery } from "../models/EmailDelivery";
 import { USER_ROLES, ORGANIZER_STATUS } from "../constants/roles";
 import { EVENT_STATUS } from "../constants/oau";
 import { PaystackService } from "../lib/payments/paystack";
@@ -28,37 +45,46 @@ import {
   syncHistoricalPaymentsToLedger,
 } from "../lib/financial/ledger";
 import { fulfillVerifiedPayment } from "../lib/payments/fulfillment";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
 const TEST_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || "sk_test_mock_paystack_secret_key_12345";
 process.env.PAYSTACK_SECRET_KEY = TEST_SECRET_KEY;
+
+/** Every user this test creates has an email starting with this prefix. */
+const TEST_EMAIL_PREFIX = "test_e2efin_";
+const TEST_EMAIL_PATTERN = new RegExp(`^${TEST_EMAIL_PREFIX}`);
+/** Every event this test creates has a slug starting with this prefix. */
+const TEST_SLUG_PREFIX = "test-e2efin-";
+const TEST_SLUG_PATTERN = new RegExp(`^${TEST_SLUG_PREFIX}`);
+
+/**
+ * Deletes this test's records, found only through the prefixes above: test
+ * users and events and everything that belongs to them.
+ */
+async function deleteTestRecords(): Promise<void> {
+  const userIds = await User.distinct("_id", { email: { $regex: TEST_EMAIL_PATTERN } });
+  const eventIds = await Event.distinct("_id", { slug: { $regex: TEST_SLUG_PATTERN } });
+  const belongsToTestData = { $or: [{ userId: { $in: userIds } }, { eventId: { $in: eventIds } }] };
+
+  await Ticket.deleteMany(belongsToTestData);
+  await RefundRequest.deleteMany({
+    $or: [{ userId: { $in: userIds } }, { organizerId: { $in: userIds } }],
+  });
+  await Booking.deleteMany(belongsToTestData);
+  await Payment.deleteMany(belongsToTestData);
+  await PayoutRequest.deleteMany({ organizerId: { $in: userIds } });
+  await PayoutAccount.deleteMany({ organizerId: { $in: userIds } });
+  await FinancialLedger.deleteMany({
+    $or: [{ organizerId: { $in: userIds } }, { userId: { $in: userIds } }, { eventId: { $in: eventIds } }],
+  });
+  await Notification.deleteMany({ userId: { $in: userIds } });
+  await EmailDelivery.deleteMany({
+    $or: [{ userId: { $in: userIds } }, { recipient: { $regex: TEST_EMAIL_PATTERN } }],
+  });
+  await OrganizerProfile.deleteMany({ userId: { $in: userIds } });
+  await Event.deleteMany({ _id: { $in: eventIds }, slug: { $regex: TEST_SLUG_PATTERN } });
+  await User.deleteMany({ _id: { $in: userIds }, email: { $regex: TEST_EMAIL_PATTERN } });
+}
 
 let passed = 0;
 let failed = 0;
@@ -78,16 +104,9 @@ async function runFinancialE2E() {
   console.log("💰 NOTARI 2.0: END-TO-END FINANCIAL SETTLEMENT, PAYOUTS & REFUNDS AUDIT (PHASE 5.4)");
   console.log("================================================================================\n");
 
-  console.log(`🔌 Target MongoDB: ${MONGODB_URI.replace(/\/\/[^@]+@/, "//***:***@")}`);
-
-  let isConnected = false;
-  try {
-    await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
-    isConnected = true;
-    console.log(" Connected to MongoDB successfully.\n");
-  } catch (err) {
-    console.warn("⚠️  Could not connect to MongoDB. Running offline tests only.", err);
-  }
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  // (There is no offline mode: a run without the database must not pass.)
+  await connectTestDatabaseOrExit("test:e2e:financial", { serverSelectionTimeoutMS: 5000 });
 
   // Setup Paystack mock fetch handler for comprehensive test coverage
   PaystackService.setMockFetchHandler(async (url: string, init?: RequestInit) => {
@@ -217,10 +236,8 @@ async function runFinancialE2E() {
     });
     assert(refundRes.status === "success" && refundRes.id === 112233, "PaystackService.initiateRefund dispatches transaction refund");
 
-    if (!isConnected) {
-      console.log("\n⚠️  Skipping database integration suites (MongoDB offline).");
-      return;
-    }
+    // Remove leftovers of an earlier run that was interrupted before its cleanup
+    await deleteTestRecords();
 
     // =========================================================================
     // SUITE 2: Organizer Payout Account Management & Masking
@@ -235,7 +252,7 @@ async function runFinancialE2E() {
     // Create Superadmin
     const adminUser = await User.create({
       name: "Super Admin Fin",
-      email: `admin.fin.${runId}@oauife.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}admin_${runId}@oauife.edu.ng`,
       password: passwordHash,
       role: USER_ROLES.ADMIN,
       isEmailVerified: true,
@@ -245,7 +262,7 @@ async function runFinancialE2E() {
     // Create Approved Organizer
     const orgUser = await User.create({
       name: "Great Ife Tech Hub",
-      email: `techhub.${runId}@oauife.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}techhub_${runId}@oauife.edu.ng`,
       password: passwordHash,
       role: USER_ROLES.ORGANIZER,
       isOrganizer: true,
@@ -253,13 +270,13 @@ async function runFinancialE2E() {
       matricNumber: `CSC/ORG/${runId.toString().slice(-4)}`,
     });
 
-    const orgProfile = await OrganizerProfile.create({
+    await OrganizerProfile.create({
       userId: orgUser._id,
       organizationName: "Great Ife Tech Hub",
       displayName: "OAU Tech Hub",
       category: "Academic",
       description: "Official technology and innovation society at OAU",
-      contactEmail: `techhub.${runId}@oauife.edu.ng`,
+      contactEmail: `${TEST_EMAIL_PREFIX}techhub_${runId}@oauife.edu.ng`,
       contactPhone: "08012345678",
       status: ORGANIZER_STATUS.APPROVED,
     });
@@ -267,7 +284,7 @@ async function runFinancialE2E() {
     // Create Unapproved Organizer
     const unapprovedOrg = await User.create({
       name: "Pending Org User",
-      email: `pending.org.${runId}@oauife.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}pending_org_${runId}@oauife.edu.ng`,
       password: passwordHash,
       role: USER_ROLES.STUDENT,
       isEmailVerified: true,
@@ -317,7 +334,7 @@ async function runFinancialE2E() {
     // Create student
     const studentUser = await User.create({
       name: "Kolawole Adeleke",
-      email: `adeleke.k.${runId}@oauife.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}student_${runId}@oauife.edu.ng`,
       password: passwordHash,
       role: USER_ROLES.STUDENT,
       isEmailVerified: true,
@@ -328,7 +345,7 @@ async function runFinancialE2E() {
     const paidTierId = new mongoose.Types.ObjectId();
     const event = await Event.create({
       title: "Great Ife Annual Software Summit",
-      slug: `great-ife-software-summit-${runId}`,
+      slug: `${TEST_SLUG_PREFIX}software-summit-${runId}`,
       description: "Annual university software development festival",
       category: "Tech & Innovation",
       status: EVENT_STATUS.PUBLISHED,
@@ -603,7 +620,7 @@ async function runFinancialE2E() {
     // Create Second Organizer
     const orgUser2 = await User.create({
       name: "Great Ife Literary Society",
-      email: `lit.soc.${runId}@oauife.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}litsoc_${runId}@oauife.edu.ng`,
       password: passwordHash,
       role: USER_ROLES.ORGANIZER,
       isOrganizer: true,
@@ -611,13 +628,13 @@ async function runFinancialE2E() {
       matricNumber: `LIT/ORG/${runId.toString().slice(-4)}`,
     });
 
-    const orgProfile2 = await OrganizerProfile.create({
+    await OrganizerProfile.create({
       userId: orgUser2._id,
       organizationName: "Great Ife Literary Society",
       displayName: "OAU Literary Society",
       category: "Arts",
       description: "University arts and literature society",
-      contactEmail: `lit.soc.${runId}@oauife.edu.ng`,
+      contactEmail: `${TEST_EMAIL_PREFIX}litsoc_${runId}@oauife.edu.ng`,
       contactPhone: "08098765432",
       status: ORGANIZER_STATUS.APPROVED,
     });
@@ -635,31 +652,21 @@ async function runFinancialE2E() {
       org2WithdrawBlocked = true;
     }
     assert(org2WithdrawBlocked, "Organizer 2 without verified payout account cannot request withdrawal");
-
-    // Cleanup test data
-    console.log("\n🧹 Cleaning up test artifacts...");
-    await Promise.all([
-      User.deleteMany({ email: { $regex: `${runId}` } }),
-      OrganizerProfile.deleteMany({ _id: { $in: [orgProfile._id, orgProfile2._id] } }),
-      Event.deleteMany({ _id: event._id }),
-      Booking.deleteMany({ _id: booking._id }),
-      Ticket.deleteMany({ bookingId: booking._id }),
-      Payment.deleteMany({ _id: payment._id }),
-      PayoutAccount.deleteMany({ organizerId: orgUser._id }),
-      PayoutRequest.deleteMany({ organizerId: orgUser._id }),
-      RefundRequest.deleteMany({ bookingId: booking._id }),
-      FinancialLedger.deleteMany({ organizerId: { $in: [orgUser._id, orgUser2._id] } }),
-    ]);
-    console.log(" Cleaned up test database records.\n");
-
   } catch (testErr) {
     console.error("💥 Unhandled error in financial E2E test:", testErr);
     failed++;
   } finally {
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("🔌 Disconnected from MongoDB.");
+    // Runs after failures too, so an interrupted run leaves nothing behind.
+    try {
+      console.log("\n🧹 Cleaning up test artifacts...");
+      await deleteTestRecords();
+      console.log(" Cleaned up test database records.\n");
+    } catch (cleanupError) {
+      console.error("❌ Cleanup of test records failed:", cleanupError);
+      failed++;
     }
+    await mongoose.disconnect();
+    console.log("🔌 Disconnected from MongoDB.");
   }
 
   console.log("\n================================================================================");

@@ -4,7 +4,9 @@
  * Isolation rules (enforced before connecting):
  *  - MONGODB_URI is read from the process environment only. .env.local is NOT
  *    loaded, so a production URI kept there for provisioning can never be picked up.
- *  - The database name must contain "test" (e.g. notari_test).
+ *  - The database must be explicitly named for tests: "notari_test" or
+ *    "notari_test_<suffix>" (see ./lib/test-db-guard.ts). "test" and every
+ *    other name, such as notari_oau, are refused.
  *  - The host must be localhost/127.0.0.1, unless NOTARI_TEST_REMOTE_DB_CONFIRM is
  *    set to exactly "<host>/<database>" of a dedicated, separate test cluster.
  *  - Only records whose email starts with "test_privprov_" are created or deleted,

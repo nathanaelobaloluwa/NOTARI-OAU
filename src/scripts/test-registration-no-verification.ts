@@ -2,10 +2,14 @@
  * NOTARI 2.0 — Registration without mandatory email verification
  *
  * Part A runs without a database (validation, retired endpoints, frontend wiring).
- * Part B needs an ISOLATED test database (see ./lib/test-db-guard.ts) and is
- * skipped, and reported as skipped, when none is configured:
- *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
- *   npx tsx src/scripts/test-registration-no-verification.ts
+ * Part B needs an ISOLATED test database (see ./lib/test-db-guard.ts).
+ *
+ * Two modes, so the database tests can never be skipped silently:
+ *   npm run test:registration         Part A + Part B. Part B is required:
+ *                                     the run FAILS if it cannot run.
+ *     $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ *   npm run test:registration:no-db   (or --no-db) Part A only, on purpose.
+ *                                     Database behaviour is NOT verified.
  *
  * Calls the real route handlers (register, forgot-password, reset-password,
  * retired verification endpoints) and the real credentials login function.
@@ -22,7 +26,7 @@ import { NextRequest } from "next/server";
 import { setEmailMockHandler, SendEmailOptions } from "../lib/email/client";
 import { REGISTRATION_SUCCESS_MESSAGE, REGISTRATION_RATE_LIMIT } from "../lib/auth/registration-policy";
 import { USER_ROLES, LOGIN_PORTALS, dashboardPathForRole } from "../constants/roles";
-import { checkTestDatabase } from "./lib/test-db-guard";
+import { checkTestDatabase, checkTestEnvironment, connectTestDatabase } from "./lib/test-db-guard";
 import { POST as registerPOST } from "../app/api/auth/register/route";
 import { POST as resendOtpPOST } from "../app/api/auth/resend-otp/route";
 import { POST as verifyOtpPOST } from "../app/api/auth/verify-registration-otp/route";
@@ -134,7 +138,7 @@ async function partB() {
   };
 
   const TEST = { email: { $regex: `^${PREFIX}`, $options: "i" } };
-  await mongoose.connect(process.env.MONGODB_URI!, { bufferCommands: false, serverSelectionTimeoutMS: 5000 });
+  await connectTestDatabase({ bufferCommands: false, serverSelectionTimeoutMS: 5000 });
   await Promise.all([User.init(), RateLimitBucket.init()]);
   await User.deleteMany(TEST);
   // Only this script's own rate-limit buckets (keys are SHA-256 of "register:<ip>").
@@ -272,28 +276,61 @@ async function errorOf(fn: () => Promise<unknown>) {
 }
 
 async function run() {
+  const args = process.argv.slice(2);
+  const unknownArgs = args.filter((arg) => arg !== "--no-db");
+  if (unknownArgs.length > 0) {
+    console.error(`Unknown argument(s): ${unknownArgs.join(" ")}. Use --no-db to run only the no-database tests.`);
+    process.exitCode = 1;
+    return;
+  }
+  const noDb = args.includes("--no-db");
+  console.log(noDb ? "Mode: --no-db (Part A only; database tests skipped on purpose)" : "Mode: full (Part A + Part B; Part B must run)");
+
   setEmailMockHandler(async (options) => {
     outbox.push(options);
     return { success: true, id: `mock_${outbox.length}`, provider: "mock" };
   });
   muteApiErrors();
 
+  let partAPassed = 0;
+  let partAFailed = 0;
+  let partBStatus = "";
   try {
     await partA();
+    partAPassed = passed;
+    partAFailed = failed;
 
-    const uri = process.env.MONGODB_URI || "";
-    const problem = uri ? checkTestDatabase(uri) : "MONGODB_URI not set";
-    if (problem) {
-      console.log(`\n⚠️  PART B SKIPPED (database tests NOT run): ${problem}`);
+    if (noDb) {
+      partBStatus = "NOT RUN (skipped on purpose with --no-db; database behaviour is NOT verified by this run)";
     } else {
-      await partB();
+      const uri = process.env.MONGODB_URI || "";
+      const problem = uri ? checkTestDatabase(uri) || checkTestEnvironment() : "MONGODB_URI not set";
+      if (problem) {
+        console.error(`\n❌ PART B (database) NOT RUN: ${problem}`);
+        failed++;
+        partBStatus = "NOT RUN, counted as a failure (database tests were required)";
+      } else {
+        try {
+          await partB();
+          if (passed + failed === partAPassed + partAFailed) {
+            console.error("\n❌ PART B (database) ran no checks");
+            failed++;
+          }
+        } catch (error) {
+          console.error(`\n❌ PART B (database) did not complete: ${error instanceof Error ? error.message : String(error)}`);
+          failed++;
+        }
+        partBStatus = `${passed - partAPassed} PASSED, ${failed - partAFailed} FAILED`;
+      }
     }
   } finally {
     setEmailMockHandler(null);
     console.error = originalConsoleError;
   }
 
-  console.log(`\n📊 REGISTRATION RESULTS: ${passed} PASSED, ${failed} FAILED\n`);
+  console.log(`\nPART A (no database): ${partAPassed} PASSED, ${partAFailed} FAILED`);
+  console.log(`PART B (database):    ${partBStatus}`);
+  console.log(`\n📊 REGISTRATION RESULTS: ${passed} PASSED, ${failed} FAILED${noDb ? " (database tests NOT run: --no-db)" : ""}\n`);
   if (failed > 0) process.exitCode = 1;
 }
 

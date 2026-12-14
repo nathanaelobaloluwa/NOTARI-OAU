@@ -1,5 +1,13 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — student history & settings test (npm run test:e2e:student)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Creates and
+ * deletes only users whose email starts with "test_std_", events whose slug
+ * starts with "test-std-event-", and the bookings and tickets it created.
+ */
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../models/User";
@@ -14,35 +22,7 @@ import {
   changeStudentPassword,
   getStudentHistory,
 } from "../lib/student/service";
-
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
 let passed = 0;
 let failed = 0;
@@ -62,20 +42,12 @@ async function runStudentE2E() {
   console.log("🎓 NOTARI 2.0: END-TO-END LIVE STUDENT HISTORY & SETTINGS PERSISTENCE AUDIT");
   console.log("================================================================================\n");
 
-  console.log(`🔌 Target MongoDB: ${MONGODB_URI.replace(/\/\/[^@]+@/, "//***:***@")}`);
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:e2e:student", { serverSelectionTimeoutMS: 5000 });
 
-  let isConnected = false;
   const runId = Date.now();
 
   try {
-    if (mongoose.connection.readyState === 1) {
-      isConnected = true;
-    } else {
-      await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
-      isConnected = true;
-    }
-    console.log("✅ Live MongoDB Atlas connection established.\n");
-
     // Pre-cleanup of any lingering test records
     await User.deleteMany({ email: { $regex: /^test_std_/ } });
     await Event.deleteMany({ slug: { $regex: /^test-std-event-/ } });
@@ -401,10 +373,8 @@ async function runStudentE2E() {
     console.error("❌ Fatal error during Student E2E testing:", error);
     process.exit(1);
   } finally {
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("🔌 Live MongoDB connection closed.");
-    }
+    await mongoose.disconnect();
+    console.log("🔌 Database connection closed.");
   }
 }
 

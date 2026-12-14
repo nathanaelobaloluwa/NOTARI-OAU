@@ -49,8 +49,15 @@ export const authConfig: NextAuthConfig = {
       if (pathname.startsWith("/organizer")) {
         if (!isLoggedIn) return false;
         if (!isOrganizer || isAdminRole(role)) {
+          if (role === USER_ROLES.STUDENT) {
+            // Students without approved organizer access land on their dashboard,
+            // which explains why (application status + apply link).
+            return Response.redirect(new URL("/student?organizer=not-approved", nextUrl));
+          }
           return Response.redirect(new URL(home, nextUrl));
         }
+        // This flag is only a fast pre-check. The organizer layout and every
+        // organizer API re-verify approval and suspension in MongoDB.
         return true;
       }
 

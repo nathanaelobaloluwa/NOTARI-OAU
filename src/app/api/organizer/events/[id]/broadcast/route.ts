@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { auth } from "@/lib/auth/auth";
-import { USER_ROLES, isAdminRole } from "@/constants/roles";
+import { requireApprovedOrganizer, AuthorizationError, ForbiddenError } from "@/lib/auth/rbac";
 import { announcementService } from "@/services/announcement.service";
 import { organizerBroadcastSchema } from "@/validators/announcement";
 
@@ -10,15 +9,18 @@ interface RouteParams {
 
 export async function POST(req: NextRequest, { params }: RouteParams) {
   try {
-    const session = await auth();
-    const userRole = (session?.user as { role?: string })?.role;
-    const isOrganizer = (session?.user as { isOrganizer?: boolean })?.isOrganizer;
-
-    if (!session?.user?.id || (userRole !== USER_ROLES.ORGANIZER && !isOrganizer && !isAdminRole(userRole))) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized. Organizer privileges required." },
-        { status: 403 }
-      );
+    let user;
+    try {
+      // Approved, active organizer (or verified admin) per MongoDB, not the session flag.
+      user = await requireApprovedOrganizer();
+    } catch (authError) {
+      if (authError instanceof AuthorizationError || authError instanceof ForbiddenError) {
+        return NextResponse.json(
+          { success: false, message: "Unauthorized. Organizer privileges required." },
+          { status: authError instanceof AuthorizationError ? 401 : 403 }
+        );
+      }
+      throw authError;
     }
 
     const { id } = await params;
@@ -41,7 +43,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
 
     const result = await announcementService.createOrganizerBroadcast(
-      session.user.id,
+      user.id,
       validation.data
     );
 

@@ -18,7 +18,7 @@ import { CloudinaryService } from "@/lib/storage/cloudinary";
  */
 export async function DELETE(req: NextRequest) {
   try {
-    const user = await requireApprovedOrganizer(false);
+    const user = await requireApprovedOrganizer();
 
     const body = await req.json().catch(() => ({}));
     const publicIdOrUrl = body.publicIdOrUrl || body.url || body.publicId;

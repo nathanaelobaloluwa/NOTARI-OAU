@@ -11,7 +11,7 @@ import { submitPayoutAccountSchema } from "@/validators/financial";
  */
 export async function GET() {
   try {
-    const authResult = await requireApprovedOrganizer(true);
+    const authResult = await requireApprovedOrganizer();
     await connectToDatabase();
 
     const account = await PayoutAccount.findOne({ organizerId: authResult.id });
@@ -53,7 +53,7 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   try {
-    const authResult = await requireApprovedOrganizer(true);
+    const authResult = await requireApprovedOrganizer();
     await connectToDatabase();
 
     const body = await req.json();

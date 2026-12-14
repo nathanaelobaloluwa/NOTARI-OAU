@@ -1,5 +1,14 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — organizer application & approval test (npm run test:e2e:organizer)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Suite 8 only
+ * reads the seeded admin, organizer and student accounts, so seed the test
+ * database first. Creates and deletes only users whose email starts with
+ * "test_e2eorg_" and those users' organizer applications and profiles.
+ */
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../models/User";
@@ -12,35 +21,24 @@ import {
   applicationReviewSchema,
   organizerProfileUpdateSchema,
 } from "../validators/organizer";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
+/** Every user this test creates has an email starting with this prefix. */
+const TEST_EMAIL_PREFIX = "test_e2eorg_";
+const TEST_EMAIL_PATTERN = new RegExp(`^${TEST_EMAIL_PREFIX}`);
+
+/**
+ * Removes records left by an earlier run that stopped before its own cleanup:
+ * prefixed test users and the organizer applications and profiles they own.
+ */
+async function deleteLeftoverTestRecords(): Promise<number> {
+  const userIds = await User.distinct("_id", { email: { $regex: TEST_EMAIL_PATTERN } });
+  if (userIds.length === 0) return 0;
+  await OrganizerApplication.deleteMany({ userId: { $in: userIds } });
+  await OrganizerProfile.deleteMany({ userId: { $in: userIds } });
+  await User.deleteMany({ _id: { $in: userIds }, email: { $regex: TEST_EMAIL_PATTERN } });
+  return userIds.length;
 }
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
 
 let passed = 0;
 let failed = 0;
@@ -60,19 +58,20 @@ async function runOrganizerE2E() {
   console.log("🏢 NOTARI 2.0: END-TO-END LIVE ORGANIZER APPLICATION & APPROVAL AUDIT");
   console.log("================================================================================\n");
 
-  console.log(`🔌 Target MongoDB: ${MONGODB_URI.replace(/\/\/[^@]+@/, "//***:***@")}`);
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:e2e:organizer", { bufferCommands: false });
 
-  let isConnected = false;
   const runId = Date.now();
 
   try {
-    await mongoose.connect(MONGODB_URI, { bufferCommands: false });
-    isConnected = true;
-    console.log("✅ Live MongoDB Atlas connection established.\n");
-
     await User.init();
     await OrganizerProfile.init();
     await OrganizerApplication.init();
+
+    const leftoverUsers = await deleteLeftoverTestRecords();
+    if (leftoverUsers > 0) {
+      console.log(`🧹 Removed ${leftoverUsers} leftover "${TEST_EMAIL_PREFIX}" test user(s) from an earlier run.\n`);
+    }
 
     // -------------------------------------------------------------------------
     // TEST SUITE 1: Seed Isolated Test Accounts
@@ -83,7 +82,7 @@ async function runOrganizerE2E() {
     // 1A: Student Applicant A (Individual student)
     const studentA = await User.create({
       name: `Student Applicant A ${runId}`,
-      email: `student.a.${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}student_a_${runId}@notari.oau.edu.ng`,
       password: testPasswordHash,
       role: USER_ROLES.STUDENT,
       isOrganizer: false,
@@ -97,7 +96,7 @@ async function runOrganizerE2E() {
     // 1B: Student Applicant B (Organization representative)
     const studentB = await User.create({
       name: `Student Rep B ${runId}`,
-      email: `student.b.${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}student_b_${runId}@notari.oau.edu.ng`,
       password: testPasswordHash,
       role: USER_ROLES.STUDENT,
       isOrganizer: false,
@@ -111,7 +110,7 @@ async function runOrganizerE2E() {
     // 1C: Regular Unapproved Student C
     const studentC = await User.create({
       name: `Regular Student C ${runId}`,
-      email: `student.c.${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}student_c_${runId}@notari.oau.edu.ng`,
       password: testPasswordHash,
       role: USER_ROLES.STUDENT,
       isOrganizer: false,
@@ -125,7 +124,7 @@ async function runOrganizerE2E() {
     // 1D: Superadmin Reviewer
     const adminReviewer = await User.create({
       name: `Audit Superadmin ${runId}`,
-      email: `admin.${runId}@notari.oau.edu.ng`,
+      email: `${TEST_EMAIL_PREFIX}admin_${runId}@notari.oau.edu.ng`,
       password: testPasswordHash,
       role: USER_ROLES.ADMIN,
       isVerified: true,
@@ -402,16 +401,17 @@ async function runOrganizerE2E() {
     console.log("\n--- 9. Cleanup Isolated Test Records ---");
     await OrganizerApplication.deleteMany({ userId: { $in: [studentA._id, studentB._id, studentC._id] } });
     await OrganizerProfile.deleteMany({ userId: { $in: [studentA._id, studentB._id, studentC._id] } });
-    await User.deleteMany({ _id: { $in: [studentA._id, studentB._id, studentC._id, adminReviewer._id] } });
+    await User.deleteMany({
+      _id: { $in: [studentA._id, studentB._id, studentC._id, adminReviewer._id] },
+      email: { $regex: TEST_EMAIL_PATTERN },
+    });
     console.log("  ✅ Cleaned up isolated test applications, profiles, and users.");
   } catch (error) {
     console.error("❌ Test error:", error);
     failed++;
   } finally {
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("\n🔌 Live MongoDB connection closed.");
-    }
+    await mongoose.disconnect();
+    console.log("\n🔌 Database connection closed.");
   }
 
   console.log("\n================================================================================");

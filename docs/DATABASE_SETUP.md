@@ -112,12 +112,53 @@ The script will hash all passwords using `bcryptjs` (12 rounds) and safely inser
 
 ---
 
-## Live Database Integration Testing (`npm run test:e2e`)
+## Database Integration Tests (isolated test database only)
 
-To execute real end-to-end integration tests verifying live registration, normalization, uniqueness constraints, bcrypt encryption, query masking, and credentials authorization against MongoDB:
+Every database-backed npm test script uses the guard in `src/scripts/lib/test-db-guard.ts` and refuses to run unless `MONGODB_URI` points at an isolated test database:
 
-```bash
+- **Name:** the database must be `notari_test` or `notari_test_<suffix>` (lowercase letters, digits, `_`). Every other name is refused, including `test` (the database MongoDB uses when a URI names none) and the development database `notari_oau`.
+- **Host:** this machine only (`localhost`, `127.0.0.1`, `[::1]`). A dedicated, separate test cluster is accepted only when `NOTARI_TEST_REMOTE_DB_CONFIRM` is set to exactly `<hosts>/<database>` as written in the URI. Never point it at the production cluster.
+- **Environment:** `MONGODB_URI` is read from the terminal only; the test scripts never load `.env.local`. Keep the test URI out of `.env.local`.
+- **Keys:** scripts that connect through `connectTestDatabase` (all except `test:privileged` and `test:admin-management`, which check the name and host before their own connection) also refuse to run while `RESEND_API_KEY` is set or `PAYSTACK_SECRET_KEY` is a live (`sk_live_`) key. Paystack is mocked in the tests.
+- **After connecting**, `connectTestDatabase` checks that the driver reached that same database (and, for a local URI, this machine).
+
+A database test that cannot run, because the URI is refused or the server is unreachable, exits with code 1 (most print `database tests were NOT run (...)`). None reports success without the database.
+
+### Running
+
+PowerShell:
+
+```powershell
+$env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+Remove-Item Env:RESEND_API_KEY -ErrorAction SilentlyContinue
 npm run test:e2e
 ```
 
-The integration test runner creates isolated development test accounts (`test_e2e_*`) and cleans them up automatically upon completion. Real accounts are never affected.
+bash:
+
+```bash
+export MONGODB_URI="mongodb://127.0.0.1:27017/notari_test"
+unset RESEND_API_KEY
+npm run test:e2e
+```
+
+| Script | Notes |
+|---|---|
+| `test:e2e`, `test:e2e:legacy-login`, `test:e2e:booking`, `test:e2e:bookmark`, `test:e2e:student`, `test:e2e:payments`, `test:e2e:financial`, `test:e2e:check-in`, `test:privileged`, `test:admin-management` | Test database only. |
+| `test:e2e:seed`, `test:e2e:organizer` | Read the seeded accounts: seed the test database first (below). `test:e2e:seed` also needs the same `SEED_*_PASSWORD` values in the terminal. |
+| `test:e2e:organizer-events` | On a replica set the booking runs in a transaction; a standalone server exercises the non-transactional fallback instead. |
+| `test:audit:concurrency` | Needs multi-document transactions: the test database must be a replica set (a single-node one is enough). |
+| `test:organizer-access`, `test:registration` | Part A needs no database; Part B does, and the run fails when Part B does not run. |
+| `test:organizer-access:no-db`, `test:registration:no-db` | Part A only. They pass on their own and state that the database behaviour was NOT verified. |
+| `test:db-guard` | No database. Checks the guard rules and that every database-backed npm test script uses the guard. |
+
+To seed the test database, run the seeder in the same terminal; values set there take precedence over `.env.local`, and the seeder only ever runs against a local database:
+
+```powershell
+$env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+npm run db:seed
+```
+
+### Test data and cleanup
+
+Each npm test script creates and deletes only records it can identify by a test prefix: users whose email starts with a test prefix (for example `test_e2e_`, `test_e2epay_`, `test_e2efin_`, `audit_concurrent_`), events whose slug starts with one (for example `test-e2epay-`), and records that belong to those users or events. None of them drops a database or collection, deletes without a filter, or filters with an unanchored pattern (`npm run test:db-guard` checks this). A few tests also run platform-wide functions (expired-reservation sweeps, ledger reconciliation) that act on the whole test database, which is another reason never to point them at real data.

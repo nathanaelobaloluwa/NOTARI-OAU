@@ -1,40 +1,22 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — seeded accounts authentication test (npm run test:e2e:seed)
+ *
+ * Read-only: signs in to the accounts created by the seeder; writes and
+ * deletes nothing. Runs only against an ISOLATED test database (see
+ * ./lib/test-db-guard.ts) that was seeded first. Everything comes from the
+ * process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ *   SEED_ADMIN_PASSWORD, SEED_ORGANIZER_PASSWORD, SEED_STUDENT_PASSWORD
+ *   (the values used when seeding the test database)
+ * Fails (exit 1) when that database is refused or unavailable.
+ */
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { User } from "../models/User";
 import { OrganizerProfile } from "../models/OrganizerProfile";
 import { USER_ROLES, ORGANIZER_STATUS } from "../constants/roles";
 import { loginSchema } from "../validators/auth";
-
-/**
- * Load .env.local if present in project root
- */
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
 let passed = 0;
 let failed = 0;
@@ -114,11 +96,8 @@ async function runSeedAuthE2E() {
   }
 
   try {
-    await mongoose.connect(MONGODB_URI, {
-      bufferCommands: false,
-      serverSelectionTimeoutMS: 5000,
-    });
-    console.log("✅ Connected to MongoDB Atlas\n");
+    // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+    await connectTestDatabaseOrExit("test:e2e:seed", { bufferCommands: false, serverSelectionTimeoutMS: 5000 });
 
     // -------------------------------------------------------------------------
     // TEST 1: Superadmin Authentication & Routing

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth, AuthorizationError, ForbiddenError } from "@/lib/auth/rbac";
+import { requireApprovedOrganizer, AuthorizationError, ForbiddenError } from "@/lib/auth/rbac";
 import { checkInAttendeeQuerySchema } from "@/validators/check-in";
 import { getEventAttendees } from "@/lib/tickets/check-in";
 
@@ -12,7 +12,8 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const user = await requireAuth();
+    // Approved, active organizer (or verified admin) per MongoDB; ownership is checked below.
+    const user = await requireApprovedOrganizer();
     const { id: eventId } = await context.params;
 
     const { searchParams } = new URL(req.url);

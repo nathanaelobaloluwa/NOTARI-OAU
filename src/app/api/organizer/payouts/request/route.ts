@@ -10,7 +10,7 @@ import { createPayoutRequestSchema } from "@/validators/financial";
  */
 export async function POST(req: NextRequest) {
   try {
-    const authResult = await requireApprovedOrganizer(true);
+    const authResult = await requireApprovedOrganizer();
     await connectToDatabase();
 
     const body = await req.json();

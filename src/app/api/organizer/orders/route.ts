@@ -12,7 +12,7 @@ import mongoose from "mongoose";
  */
 export async function GET(req: NextRequest) {
   try {
-    const authResult = await requireApprovedOrganizer(true);
+    const authResult = await requireApprovedOrganizer();
     const organizerProfile = authResult.organizerProfile;
 
     if (!organizerProfile) {

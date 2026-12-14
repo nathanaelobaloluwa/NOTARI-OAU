@@ -10,7 +10,7 @@ import { MAX_FLYER_FILE_SIZE } from "@/lib/storage/validation";
  */
 export async function POST(req: NextRequest) {
   try {
-    const user = await requireApprovedOrganizer(false);
+    const user = await requireApprovedOrganizer();
 
     const formData = await req.formData();
     const file = formData.get("file");

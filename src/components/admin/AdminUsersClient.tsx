@@ -308,17 +308,16 @@ export function AdminUsersClient() {
                           )}
                         </Button>
 
-                        {/* Promote / Demote Role */}
-                        {u.role === USER_ROLES.STUDENT && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={isActionLoading}
-                            onClick={() => handleUpdateUser(u._id, { role: USER_ROLES.ORGANIZER, isOrganizer: true })}
-                            className="h-7 px-2.5 text-[11px] rounded-lg text-blue-600 border-blue-200 hover:bg-blue-50 font-semibold"
+                        {/* Organizer access is granted only by approving an organizer
+                            application (which creates the approved organizer profile). */}
+                        {u.role === USER_ROLES.STUDENT && !u.isOrganizer && (
+                          <a
+                            href="/admin/approvals"
+                            title="Organizer access is granted by approving the user's organizer application"
+                            className="h-7 px-2.5 inline-flex items-center text-[11px] rounded-lg text-blue-600 border border-blue-200 hover:bg-blue-50 font-semibold"
                           >
-                            Make Organizer
-                          </Button>
+                            Organizer approvals
+                          </a>
                         )}
                         {u.role === USER_ROLES.ORGANIZER && (
                           <Button

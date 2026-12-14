@@ -1,5 +1,17 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — organizer event lifecycle & approval test
+ * (npm run test:e2e:organizer-events)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Step 8 books
+ * through processFreeRegistration: its transaction runs on a replica set; a
+ * standalone server takes the non-transactional fallback instead. Creates and
+ * deletes only users whose email starts with "test_e2eorgev_", events whose
+ * slug starts with "test-e2eorgev-", and the profiles, bookings and tickets
+ * that belong to them.
+ */
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { User } from "../models/User";
@@ -10,35 +22,14 @@ import { Ticket } from "../models/Ticket";
 import { USER_ROLES, ORGANIZER_STATUS } from "../constants/roles";
 import { EVENT_STATUS } from "../constants/oau";
 import { processFreeRegistration } from "../lib/bookings/register-free";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if (
-          (val.startsWith('"') && val.endsWith('"')) ||
-          (val.startsWith("'") && val.endsWith("'"))
-        ) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
+/** Every user this test creates has an email starting with this prefix. */
+const TEST_EMAIL_PREFIX = "test_e2eorgev_";
+const TEST_EMAIL_PATTERN = new RegExp(`^${TEST_EMAIL_PREFIX}`);
+/** Every event this test creates has a slug starting with this prefix. */
+const TEST_SLUG_PREFIX = "test-e2eorgev-";
+const TEST_SLUG_PATTERN = new RegExp(`^${TEST_SLUG_PREFIX}`);
 
 let passed = 0;
 let failed = 0;
@@ -58,19 +49,18 @@ async function runOrganizerEventsE2E() {
   console.log("🎟️  NOTARI 2.0: END-TO-END ORGANIZER EVENT LIFECYCLE & APPROVAL AUDIT (PHASE 5.2)");
   console.log("================================================================================\n");
 
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:e2e:organizer-events");
+
   const createdUserIds: mongoose.Types.ObjectId[] = [];
   const createdProfileIds: mongoose.Types.ObjectId[] = [];
   const createdEventIds: mongoose.Types.ObjectId[] = [];
 
   try {
-    console.log("🔌 Connecting to MongoDB Atlas...");
-    await mongoose.connect(MONGODB_URI);
-    console.log("✅ Database connected successfully.\n");
-
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash("Password123#@", salt);
 
-    const testPrefix = `phase52_audit_${Date.now()}`;
+    const testPrefix = `${TEST_EMAIL_PREFIX}${Date.now()}`;
     const testAdminEmail = `${testPrefix}_admin@oauife.edu.ng`;
     const testStudentOrgEmail = `${testPrefix}_studentorg@oauife.edu.ng`;
     const testCampusOrgEmail = `${testPrefix}_campusorg@oauife.edu.ng`;
@@ -212,7 +202,7 @@ async function runOrganizerEventsE2E() {
 
     const draftEvent = await Event.create({
       title: "Great Ife Open Source Summit 2026",
-      slug: `great-ife-open-source-summit-2026-${Date.now().toString(36)}`,
+      slug: `${TEST_SLUG_PREFIX}open-source-summit-2026-${Date.now().toString(36)}`,
       summary: "First annual student open source convention at Obafemi Awolowo University.",
       description: "Join fellow student developers for workshops on Git, Next.js, AI agents, and contributing to open source repositories.",
       category: "Tech & Innovation",
@@ -402,7 +392,7 @@ async function runOrganizerEventsE2E() {
     console.log("\n--- 11. Cleaning Up Test Artifacts ---");
 
     await Promise.all([
-      Event.deleteMany({ _id: draftEvent._id }),
+      Event.deleteMany({ _id: draftEvent._id, slug: { $regex: TEST_SLUG_PATTERN } }),
       Ticket.deleteMany({ eventId: draftEvent._id }),
       Booking.deleteMany({ eventId: draftEvent._id }),
       OrganizerProfile.deleteMany({ _id: { $in: [studentProfile._id, campusOrgProfile._id] } }),
@@ -416,6 +406,7 @@ async function runOrganizerEventsE2E() {
             attendeeStudent._id,
           ],
         },
+        email: { $regex: TEST_EMAIL_PATTERN },
       }),
     ]);
 
@@ -427,7 +418,7 @@ async function runOrganizerEventsE2E() {
     try {
       if (createdEventIds.length > 0) {
         await Promise.all([
-          Event.deleteMany({ _id: { $in: createdEventIds } }),
+          Event.deleteMany({ _id: { $in: createdEventIds }, slug: { $regex: TEST_SLUG_PATTERN } }),
           Ticket.deleteMany({ eventId: { $in: createdEventIds } }),
           Booking.deleteMany({ eventId: { $in: createdEventIds } }),
         ]);
@@ -436,7 +427,7 @@ async function runOrganizerEventsE2E() {
         await OrganizerProfile.deleteMany({ _id: { $in: createdProfileIds } });
       }
       if (createdUserIds.length > 0) {
-        await User.deleteMany({ _id: { $in: createdUserIds } });
+        await User.deleteMany({ _id: { $in: createdUserIds }, email: { $regex: TEST_EMAIL_PATTERN } });
       }
       console.log("🧹 Cleanup completed in finally block.");
     } catch (cleanupErr) {

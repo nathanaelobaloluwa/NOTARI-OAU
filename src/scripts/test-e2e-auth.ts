@@ -1,39 +1,18 @@
-import fs from "fs";
-import path from "path";
+/**
+ * NOTARI 2.0 — live registration & authentication test (npm run test:e2e)
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Creates and
+ * deletes only users whose email starts with "test_e2e_".
+ */
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { User } from "../models/User";
 import { USER_ROLES } from "../constants/roles";
 import { registerSchema } from "../validators/auth";
-
-/**
- * Load .env.local if present in project root
- */
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 
 let passed = 0;
 let failed = 0;
@@ -53,31 +32,8 @@ async function runE2E() {
   console.log("🔍 NOTARI 2.0: END-TO-END LIVE MONGODB & AUTHENTICATION INTEGRATION TEST");
   console.log("================================================================================\n");
 
-  console.log(`🔌 Target MongoDB URI: ${MONGODB_URI.replace(/\/\/[^@]+@/, "//***:***@")}`);
-
-  // Test live connection with 3-second timeout
-  let isConnected = false;
-  try {
-    const connectPromise = mongoose.connect(MONGODB_URI, {
-      bufferCommands: false,
-      serverSelectionTimeoutMS: 3000,
-    });
-    await connectPromise;
-    isConnected = true;
-    console.log("✅ Live MongoDB connection established.\n");
-  } catch (err) {
-    console.log("⚠️  Could not connect to MongoDB at configured URI:");
-    console.log(`   ${(err as Error).message}\n`);
-    console.log("================================================================================");
-    console.log("📋 STATUS: LIVE DATABASE TESTS BLOCKED (No Active MongoDB Connection)");
-    console.log("================================================================================");
-    console.log("To run these live integration tests against a real development database:");
-    console.log("  1. Ensure MongoDB is running locally (e.g., via Community Server or Docker)");
-    console.log("     OR set your MongoDB Atlas connection string in .env.local:");
-    console.log("     MONGODB_URI=mongodb+srv://<user>:<password>@cluster0.mongodb.net/notari_oau");
-    console.log("  2. Run: npm run test:e2e\n");
-    return;
-  }
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:e2e", { bufferCommands: false, serverSelectionTimeoutMS: 3000 });
 
   try {
     // Synchronize indexes
@@ -199,10 +155,8 @@ async function runE2E() {
     console.error("❌ E2E test execution error:", error);
     process.exit(1);
   } finally {
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("🔌 Database connection closed.");
-    }
+    await mongoose.disconnect();
+    console.log("🔌 Database connection closed.");
   }
 }
 

@@ -14,10 +14,15 @@
  *  - Signing in never modifies an account's verification state.
  *  - Incorrect passwords are rejected.
  *  - Suspended accounts remain blocked despite the OTP exemption.
+ *
+ * Runs only against an ISOLATED test database (see ./lib/test-db-guard.ts),
+ * taken from the process environment; .env.local is never loaded:
+ *   $env:MONGODB_URI = "mongodb://127.0.0.1:27017/notari_test"
+ * Fails (exit 1) when that database is refused or unavailable. Creates and
+ * deletes only users and OTP records whose email starts with
+ * "test_e2e_directlogin_".
  */
 
-import fs from "fs";
-import path from "path";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { User } from "../models/User";
@@ -26,34 +31,9 @@ import { USER_ROLES, LOGIN_PORTALS } from "../constants/roles";
 import { EMAIL_VERIFICATION_CUTOFF } from "../lib/auth/legacy-verification";
 import { setEmailMockHandler } from "../lib/email/client";
 import { authenticateWithPassword, AccountSuspendedError } from "../lib/auth/auth";
-import { checkTestDatabase } from "./lib/test-db-guard";
+import { connectTestDatabaseOrExit } from "./lib/test-db-guard";
 import { CredentialsSignin } from "next-auth";
 
-function loadLocalEnv() {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, "utf-8").split("\n");
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eqIndex = trimmed.indexOf("=");
-      if (eqIndex > 0) {
-        const key = trimmed.slice(0, eqIndex).trim();
-        let val = trimmed.slice(eqIndex + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
-        }
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-}
-
-loadLocalEnv();
-
-const MONGODB_URI = process.env.MONGODB_URI || "mongodb://localhost:27017/notari_oau";
 const TEST_PASSWORD = "ValidPassword2026!";
 const TEST_PREFIX = "test_e2e_directlogin_";
 
@@ -80,24 +60,8 @@ async function runDirectLoginTests() {
   console.log("🔍 NOTARI 2.0: DIRECT LOGIN E2E TEST (authenticateWithPassword, no OTP)");
   console.log("================================================================================\n");
 
-  const dbProblem = checkTestDatabase(MONGODB_URI);
-  if (dbProblem) {
-    console.error(`Refusing to run: ${dbProblem}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  let isConnected = false;
-  try {
-    await mongoose.connect(MONGODB_URI, { bufferCommands: false, serverSelectionTimeoutMS: 3000 });
-    isConnected = true;
-    console.log("✅ Live MongoDB connection established.\n");
-  } catch (err) {
-    console.log("⚠️  Could not connect to MongoDB at configured URI:");
-    console.log(`   ${(err as Error).message}\n`);
-    console.log("Set MONGODB_URI in .env.local and re-run: npx tsx src/scripts/test-legacy-direct-login.ts");
-    return;
-  }
+  // Refused or unreachable database: prints why the tests did NOT run and exits 1.
+  await connectTestDatabaseOrExit("test:e2e:legacy-login", { bufferCommands: false, serverSelectionTimeoutMS: 3000 });
 
   const hashedPassword = await bcrypt.hash(TEST_PASSWORD, 10);
   const preCutoffDate = new Date(EMAIL_VERIFICATION_CUTOFF.getTime() - 30 * 24 * 60 * 60 * 1000);
@@ -248,10 +212,8 @@ async function runDirectLoginTests() {
     process.exitCode = 1;
   } finally {
     setEmailMockHandler(null);
-    if (isConnected) {
-      await mongoose.disconnect();
-      console.log("🔌 Database connection closed.");
-    }
+    await mongoose.disconnect();
+    console.log("🔌 Database connection closed.");
   }
 }
 

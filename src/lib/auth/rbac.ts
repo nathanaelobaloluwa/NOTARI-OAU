@@ -1,8 +1,9 @@
 import { auth } from "./auth";
-import { UserRole, USER_ROLES, ORGANIZER_STATUS, isAdminRole } from "@/constants/roles";
+import { UserRole, USER_ROLES, isAdminRole } from "@/constants/roles";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { User } from "@/models/User";
 import { OrganizerProfile, IOrganizerProfileDocument } from "@/models/OrganizerProfile";
+import { getOrganizerEligibility, OrganizerIneligibleReason } from "@/lib/auth/organizer-eligibility";
 
 export interface AuthenticatedUser {
   id: string;
@@ -141,66 +142,64 @@ export async function requireSuperadmin(): Promise<AuthenticatedUser> {
 }
 
 /**
- * Requires Organizer permissions
+ * Thrown when an account may not use organizer features. `reason` explains why
+ * (not approved, suspended, outdated session, ...), so pages can show guidance.
  */
-export async function requireOrganizer(): Promise<AuthenticatedUser> {
-  const user = await requireAuth();
-
-  if (isAdminRole(user.role) || user.role === USER_ROLES.ORGANIZER || user.isOrganizer) {
-    return user;
+export class OrganizerAccessError extends ForbiddenError {
+  constructor(public readonly reason: OrganizerIneligibleReason) {
+    super(
+      reason === "account_suspended"
+        ? "Access denied. This account is suspended."
+        : reason === "session_outdated"
+          ? "Access denied. This session is no longer valid. Please sign in again."
+          : "Access denied: Your organizer accreditation is not currently approved in the system."
+    );
+    this.name = "OrganizerAccessError";
   }
-
-  throw new ForbiddenError("Organizer accreditation required to perform this action.");
 }
 
 /**
- * Requires verified organizer access confirmed against trusted database records.
- * Returns the authenticated user along with their active OrganizerProfile.
+ * Requires organizer access. Same rules as requireApprovedOrganizer: decided
+ * from MongoDB, never from the session's organizer flag.
  */
-export async function requireApprovedOrganizer(
-  verifyInDb = true
+export async function requireOrganizer(): Promise<AuthenticatedUser> {
+  return requireApprovedOrganizer();
+}
+
+/**
+ * Requires organizer access confirmed against MongoDB on every call:
+ *  - Admins/Superadmins keep their oversight access, after a DB role check.
+ *  - Everyone else must be an active, approved organizer right now
+ *    (see getOrganizerEligibility). The JWT's organizer flag is never trusted,
+ *    so a newly approved organizer is not blocked by an old session and a
+ *    suspended or de-accredited one cannot continue with one.
+ * Returns the user with their approved OrganizerProfile.
+ */
+export async function requireApprovedOrganizer(): Promise<
+  AuthenticatedUser & { organizerProfile?: IOrganizerProfileDocument }
+> {
+  return authorizeOrganizerSession(await requireAuth());
+}
+
+/**
+ * The database half of requireApprovedOrganizer, for a session user that has
+ * already been read. Exported so tests can exercise the exact same decision.
+ */
+export async function authorizeOrganizerSession(
+  user: AuthenticatedUser
 ): Promise<AuthenticatedUser & { organizerProfile?: IOrganizerProfileDocument }> {
-  const user = await requireAuth();
-
   if (isAdminRole(user.role)) {
-    // Admin has universal oversight
-    if (verifyInDb) {
-      await connectToDatabase();
-      const profile = await OrganizerProfile.findOne({ userId: user.id });
-      return { ...user, organizerProfile: profile || undefined };
-    }
-    return user;
-  }
-
-  const hasCapability = Boolean(user.isOrganizer || user.role === USER_ROLES.ORGANIZER);
-  if (!hasCapability) {
-    throw new ForbiddenError("Organizer accreditation required to perform this action.");
-  }
-
-  if (verifyInDb) {
+    const role = await verifyRoleInDb(user.id, [USER_ROLES.ADMIN, USER_ROLES.SUPERADMIN], user.sessionVersion ?? 0);
     await connectToDatabase();
-
-    // Verify user's actual database record
-    const [dbUser, profile] = await Promise.all([
-      User.findById(user.id).select("role isOrganizer").lean(),
-      OrganizerProfile.findOne({
-        userId: user.id,
-        status: ORGANIZER_STATUS.APPROVED,
-      }),
-    ]);
-
-    const isDbOrganizer = Boolean(dbUser?.isOrganizer || dbUser?.role === USER_ROLES.ORGANIZER);
-
-    if (!isDbOrganizer || !profile) {
-      throw new ForbiddenError(
-        "Access denied: Your organizer accreditation is not currently approved in the system."
-      );
-    }
-
-    return { ...user, organizerProfile: profile };
+    const profile = await OrganizerProfile.findOne({ userId: user.id });
+    return { ...user, role, organizerProfile: profile || undefined };
   }
 
-  return user;
+  const eligibility = await getOrganizerEligibility(user.id, user.sessionVersion ?? 0);
+  if (!eligibility.eligible) {
+    throw new OrganizerAccessError(eligibility.reason);
+  }
+  return { ...user, isOrganizer: true, organizerProfile: eligibility.profile };
 }
 
 /**

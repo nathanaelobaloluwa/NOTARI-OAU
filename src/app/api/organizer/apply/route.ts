@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isEligibleOrganizer } from "@/lib/auth/organizer-eligibility";
 import { auth } from "@/lib/auth/auth";
 import { connectToDatabase } from "@/lib/database/mongoose";
 import { OrganizerApplication } from "@/models/OrganizerApplication";
@@ -35,7 +36,7 @@ export async function GET() {
         application: latestApplication || null,
         hasProfile: !!profile,
         profileStatus: profile?.status || null,
-        isOrganizer: Boolean(session.user.isOrganizer || profile?.status === "approved"),
+        isOrganizer: await isEligibleOrganizer(session.user.id),
       },
       { status: 200 }
     );

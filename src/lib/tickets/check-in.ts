@@ -83,11 +83,16 @@ async function verifyOperatorEventAuthorization(
 
   const [event, operator] = await Promise.all([
     Event.findById(eventId),
-    User.findById(operatorId).select("role isOrganizer").lean(),
+    User.findById(operatorId).select("role isOrganizer status").lean(),
   ]);
 
   if (!event || !operator) {
     return { authorized: false };
+  }
+
+  // Suspended accounts can't operate check-in, whatever their session says.
+  if (operator.status === "suspended") {
+    return { authorized: false, event };
   }
 
   // Superadmins have universal check-in oversight

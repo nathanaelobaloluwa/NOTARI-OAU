@@ -8,7 +8,7 @@ import { PaystackService } from "@/lib/payments/paystack";
  */
 export async function GET() {
   try {
-    await requireApprovedOrganizer(true);
+    await requireApprovedOrganizer();
 
     const banks = await PaystackService.listBanks("nigeria");
     return NextResponse.json({

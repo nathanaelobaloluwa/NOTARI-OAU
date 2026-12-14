@@ -12,7 +12,7 @@ import { EVENT_STATUS } from "@/constants/oau";
  */
 export async function GET(req: NextRequest) {
   try {
-    const user = await requireApprovedOrganizer(false);
+    const user = await requireApprovedOrganizer();
 
     const { searchParams } = new URL(req.url);
     const queryParams = Object.fromEntries(searchParams.entries());
@@ -113,7 +113,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     // 1. Verify approved organizer in MongoDB
-    const userWithProfile = await requireApprovedOrganizer(true);
+    const userWithProfile = await requireApprovedOrganizer();
 
     // 2. Parse & validate request payload
     const body = await req.json();
